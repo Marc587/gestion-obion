@@ -798,3 +798,14 @@ tr:last-child td {
     -webkit-print-color-adjust: exact;
   }
 }
+
+
+/* Connexion par code et gestion des accès */
+.legacy-login { border-top: 1px solid var(--line); padding-top: 12px; color: var(--muted); font-size: .86rem; }
+.legacy-login summary { cursor: pointer; font-weight: 650; }
+.access-code-value { margin: 10px 0; padding: 12px; border-radius: 10px; border: 1px dashed var(--primary); background: var(--primary-soft); color: var(--primary-dark); font-size: 1.2rem; font-weight: 850; letter-spacing: .08em; overflow-wrap: anywhere; }
+.digital-stamp-uploaded { display: flex; flex-direction: column; align-items: center; gap: 5px; max-width: 220px; text-align: center; page-break-inside: avoid; }
+.digital-stamp-uploaded img { display: block; max-width: 190px; max-height: 150px; width: auto; height: auto; object-fit: contain; }
+.stamp-date { font-size: 9pt; color: #333; }
+.stamp-preview .print-signature { justify-content: flex-start; }
+@media print { .digital-stamp-uploaded img { max-width: 175px; max-height: 135px; } }

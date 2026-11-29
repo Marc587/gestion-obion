@@ -22,19 +22,23 @@
         </div>
       </div>
 
-      <form id="loginForm" onsubmit="handleLogin(event)">
+      <form id="codeLoginForm" onsubmit="handleCodeLogin(event)">
         <div class="form-group">
-          <label for="emailInput">Adresse e-mail personnelle</label>
-          <input type="email" id="emailInput" autocomplete="username" placeholder="nom@exemple.com" required />
+          <label for="accessCodeInput">Code personnel</label>
+          <input type="text" id="accessCodeInput" autocomplete="one-time-code" placeholder="OBN-XXXX-XXXX-XXXX-XXXX" required />
         </div>
-        <div class="form-group">
-          <label for="passwordInput">Mot de passe</label>
-          <input type="password" id="passwordInput" autocomplete="current-password" minlength="8" required />
-        </div>
-        <p class="hint">Chaque responsable doit utiliser son propre compte. Ne partage pas ton mot de passe.</p>
-        <button type="submit" class="btn btn-primary btn-block">Se connecter</button>
-        <p id="loginError" class="error-text" role="alert" aria-live="polite"></p>
+        <p class="hint">Saisis le code que le Chef de Groupe t’a remis. Chaque utilisateur dispose de son propre accès.</p>
+        <button type="submit" class="btn btn-primary btn-block">Se connecter avec mon code</button>
       </form>
+      <details class="legacy-login mt-3">
+        <summary>Compte administrateur existant (e-mail)</summary>
+        <form id="legacyLoginForm" onsubmit="handleLogin(event)" class="mt-2">
+          <div class="form-group"><label for="emailInput">Adresse e-mail</label><input type="email" id="emailInput" autocomplete="username" placeholder="nom@exemple.com" required /></div>
+          <div class="form-group"><label for="passwordInput">Mot de passe</label><input type="password" id="passwordInput" autocomplete="current-password" minlength="8" required /></div>
+          <button type="submit" class="btn btn-secondary btn-block">Connexion compte existant</button>
+        </form>
+      </details>
+      <p id="loginError" class="error-text" role="alert" aria-live="polite"></p>
     </div>
   </section>
 
@@ -51,7 +55,7 @@
 
       <div class="topbar-right">
         <span id="syncStatusBadge" class="badge badge-info">Synchronisé</span>
-        <button type="button" class="btn btn-sm btn-secondary" onclick="exportBackupJson()">Sauvegarde JSON</button>
+        <button type="button" id="backupButton" class="btn btn-sm btn-secondary" onclick="exportBackupJson()">Sauvegarde JSON</button>
         <button type="button" class="btn btn-sm btn-danger" onclick="logout()">Déconnexion</button>
       </div>
     </header>
@@ -577,11 +581,34 @@
           </form>
 
           <hr class="mt-3" />
+          <section id="accessUsersAdminPanel" class="mt-3">
+            <h3>Comptes d’accès par code</h3>
+            <p class="muted small">Réservé au Chef de Groupe. Crée un code personnel et attribue un rôle ainsi qu’une unité.</p>
+            <form id="accessUserForm" onsubmit="addAccessUser(event)" class="form-grid-3 mt-2">
+              <input id="accessUserName" type="text" placeholder="Nom et prénoms de l’utilisateur" required />
+              <select id="accessUserRole" required>
+                <option value="cu">Chef d’Unité</option><option value="cu_adjoint">Chef d’Unité Adjoint</option><option value="cu_assistant">Chef d’Unité Assistant</option><option value="financier">Trésorier</option><option value="cg">Chef de Groupe</option>
+              </select>
+              <select id="accessUserBranch" required>
+                <option value="Oisillon">Oisillons</option><option value="Meute">Louveteau</option><option value="Troupe">Troupier</option><option value="Chemin">Cheminot</option><option value="Route">Routier</option>
+              </select>
+              <button type="submit" class="btn btn-primary">Créer le compte et générer un code</button>
+            </form>
+            <div id="newAccessCodeBox" class="mt-2"></div><div id="accessUsersBox" class="mt-3"></div>
+          </section>
+          <hr class="mt-3" />
+          <section id="stampAdminPanel">
+            <h4 class="mt-2">Importer ton cachet numérique</h4>
+            <p class="muted small">Importe une image PNG ou JPG de ton cachet. Elle sera intégrée aux documents imprimables qui comportent le cachet du Chef de Groupe.</p>
+            <input type="file" id="stampImageInput" accept="image/png,image/jpeg,image/webp" onchange="saveStampImage(event)" class="mt-2" />
+            <button type="button" class="btn btn-sm btn-secondary mt-2" onclick="removeStampImage()">Retirer l’image du cachet</button>
+          </section>
+          <hr class="mt-3" />
           <h4 class="mt-2">Restaurer une sauvegarde JSON</h4>
           <input type="file" id="restoreJsonInput" accept="application/json" onchange="restoreBackupJson(event)" class="mt-2" />
           <hr class="mt-3" />
           <h4 class="mt-2">Aperçu du cachet numérique</h4>
-          <p class="muted small">Ce cachet sera ajouté aux documents imprimés ou enregistrés en PDF.</p>
+          <p class="muted small">Ton image de cachet, si importée, sera ajoutée aux documents imprimés ou enregistrés en PDF. Sinon, le cachet texte sera utilisé.</p>
           <div id="digitalStampPreview" class="stamp-preview mt-2"></div>
         </div>
       </section>

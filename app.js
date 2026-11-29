@@ -15,6 +15,7 @@ if (!firebase.apps.length) {
 const authDb = firebase.auth();
 const firestoreDb = firebase.firestore();
 firestoreDb.settings({
+  merge: true,
   experimentalForceLongPolling: true,
   useFetchStreams: false,
   ignoreUndefinedProperties: true
@@ -112,12 +113,19 @@ const defaultData = {
     cot_annuelle_j: 2500,
     cot_mensuelle_j: 500,
     cot_nationale_deadline: "",
-    roleOverrides: {}
-  }
+    roleOverrides: {},
+    cg_stamp_image: ""
+  },
+  accessUsers: []
 };
 
 let db = cloneSafe(defaultData);
 let currentUser = null;
+let currentAccessAccount = null;
+let activeAuthUid = "";
+let codeLoginInProgress = false;
+let legacyLoginInProgress = false;
+const CODE_SESSION_KEY = "obion_code_account_v1";
 let lastReceiptText = "";
 let preparedParentMessages = [];
 let unsubscribeDoc = null;
@@ -132,6 +140,17 @@ function normalizeDbStructure(raw) {
   if (!merged.settings.roleOverrides || typeof merged.settings.roleOverrides !== "object") {
     merged.settings.roleOverrides = {};
   }
+
+  merged.accessUsers = Array.isArray(merged.accessUsers) ? merged.accessUsers.map((u) => ({
+    id: String(u.id || uid("user")),
+    nom: String(u.nom || ""),
+    role: ["cg", "cu", "cu_adjoint", "cu_assistant", "financier"].includes(u.role) ? u.role : "cu",
+    branche: normalizeBranch(u.branche || "Meute"),
+    codeHash: String(u.codeHash || ""),
+    active: u.active !== false,
+    createdAt: u.createdAt || "",
+    createdBy: u.createdBy || ""
+  })) : [];
 
   merged.scouts = Array.isArray(merged.scouts) ? merged.scouts.map((s) => ({
     id: s.id || uid("sc"),
@@ -211,6 +230,7 @@ function mergeDbStates(remoteRaw, localRaw) {
   const remote = normalizeDbStructure(remoteRaw);
   const local = normalizeDbStructure(localRaw);
   return normalizeDbStructure({
+    accessUsers: mergeArrayById(remote.accessUsers, local.accessUsers),
     scouts: mergeArrayById(remote.scouts, local.scouts),
     chefs: mergeArrayById(remote.chefs, local.chefs),
     activites: mergeArrayById(remote.activites, local.activites),
@@ -232,41 +252,39 @@ function mergeDbStates(remoteRaw, localRaw) {
 }
 
 function resolveUserRoleProfile(authUser) {
+  if (currentAccessAccount) {
+    const account = currentAccessAccount;
+    const accountRole = account.role || "cu";
+    const unitRole = ["cu", "cu_adjoint", "cu_assistant"].includes(accountRole);
+    const roleLabels = { cg: "Chef de Groupe", cu: "Chef d’Unité", cu_adjoint: "Chef d’Unité Adjoint", cu_assistant: "Chef d’Unité Assistant", financier: "Trésorier" };
+    return {
+      uid: authUser.uid, email: "", role: unitRole ? "cu" : accountRole, accountRole,
+      accessUserId: account.id, chefId: account.id, chefNom: account.nom || "Utilisateur SCOUT MANAGER",
+      poste: roleLabels[accountRole] || "Chef d’Unité",
+      branche: unitRole ? normalizeBranch(account.branche || "Meute") : "Toutes"
+    };
+  }
   const email = String((authUser && authUser.email) || "").trim().toLowerCase();
   const overrides = (db.settings && db.settings.roleOverrides) || {};
   const matchedChef = (db.chefs || []).find((c) => c.email && c.email === email);
-
   let role = "cu";
-  if (overrides[email] && ["cg", "financier", "cu"].includes(overrides[email])) {
-    role = overrides[email];
-  } else if (email.includes("financier") || email.includes("tresor")) {
-    role = "financier";
-  } else if (email.includes("cg") || email.includes("chefdegroupe") || email.includes("obion.cg")) {
-    role = "cg";
-  }
-
+  if (overrides[email] && ["cg", "financier", "cu"].includes(overrides[email])) role = overrides[email];
+  else if (email.includes("financier") || email.includes("tresor")) role = "financier";
+  else if (email.includes("cg") || email.includes("chefdegroupe") || email.includes("obion.cg")) role = "cg";
   if (matchedChef) {
     const posteLower = String(matchedChef.poste || "").toLowerCase();
     if (!overrides[email] && (posteLower.includes("chef de groupe") || posteLower === "cg")) role = "cg";
     if (!overrides[email] && (posteLower.includes("financier") || posteLower.includes("trésorier") || posteLower.includes("tresorier"))) role = "financier";
     return {
-      uid: authUser.uid,
-      email,
-      role,
-      chefId: matchedChef.id,
-      chefNom: matchedChef.nom || email,
-      poste: matchedChef.poste || (role === "cg" ? "Chef de Groupe" : role === "financier" ? "Financier" : "Chef d'Unité"),
+      uid: authUser.uid, email, role, chefId: matchedChef.id, chefNom: matchedChef.nom || email,
+      poste: matchedChef.poste || (role === "cg" ? "Chef de Groupe" : role === "financier" ? "Trésorier" : "Chef d’Unité"),
       branche: role === "cu" ? normalizeBranch(matchedChef.branche || "Meute") : "Toutes"
     };
   }
-
   return {
-    uid: authUser.uid,
-    email,
-    role,
-    chefId: "",
-    chefNom: email || (role === "cg" ? (db.settings.cg_nom || "Chef de Groupe") : role === "financier" ? "Financier" : "Chef d'Unité"),
-    poste: role === "cg" ? "Chef de Groupe" : role === "financier" ? "Financier" : "Chef d'Unité",
+    uid: authUser.uid, email, role, chefId: "",
+    chefNom: email || (role === "cg" ? (db.settings.cg_nom || "Chef de Groupe") : role === "financier" ? "Trésorier" : "Chef d’Unité"),
+    poste: role === "cg" ? "Chef de Groupe" : role === "financier" ? "Trésorier" : "Chef d’Unité",
     branche: role === "cu" ? "Meute" : "Toutes"
   };
 }
@@ -309,15 +327,17 @@ async function persistDb(actionTitle = "Mise à jour", actionDetail = "") {
     localStorage.setItem(BACKUP_KEY, JSON.stringify(db));
   } catch (e) {}
 
-  if (!currentUser || !currentUser.uid) return;
+  if (!currentUser || !currentUser.uid) return false;
   const docRef = getGroupDocRef();
   setSyncBadge("Synchronisation...", "badge-warning");
   try {
     await docRef.set(db);
     setSyncBadge("Synchronisé", "badge-success");
+    return true;
   } catch (err) {
     console.error("Erreur de synchronisation Firestore :", err);
     setSyncBadge("Hors ligne (local)", "badge-warning");
+    return false;
   }
 }
 
@@ -351,6 +371,7 @@ async function subscribeUserData(authUser) {
   }
 
   currentUser = resolveUserRoleProfile(authUser);
+  activeAuthUid = authUser.uid;
 
   unsubscribeDoc = docRef.onSnapshot((doc) => {
     if (!doc.exists) return;
@@ -359,6 +380,16 @@ async function subscribeUserData(authUser) {
       localStorage.setItem(BACKUP_KEY, JSON.stringify(db));
     } catch (e) {}
     if (currentUser && currentUser.uid) {
+      if (currentUser.accessUserId) {
+        currentAccessAccount = (db.accessUsers || []).find((u) => u.id === currentUser.accessUserId && u.active !== false) || null;
+        if (!currentAccessAccount) {
+          try { sessionStorage.removeItem(CODE_SESSION_KEY); } catch (e) {}
+          currentUser = null;
+          authDb.signOut();
+          setLoginError("Ce compte a été désactivé. Contacte le Chef de Groupe.");
+          return;
+        }
+      }
       currentUser = resolveUserRoleProfile({ uid: currentUser.uid, email: currentUser.email });
     }
     setSyncBadge("Synchronisé", "badge-success");
@@ -367,6 +398,56 @@ async function subscribeUserData(authUser) {
     console.error("Erreur écoute Firestore :", err);
     setSyncBadge("Hors ligne (local)", "badge-warning");
   });
+}
+
+async function hashAccessCode(code) {
+  if (!window.crypto || !window.crypto.subtle) throw new Error("La connexion par code nécessite un navigateur sécurisé (HTTPS).");
+  const normalized = String(code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const digest = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(normalized));
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function generateAccessCode() {
+  const bytes = new Uint8Array(8);
+  window.crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+  return `OBN-${hex.slice(0,4)}-${hex.slice(4,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}`;
+}
+async function handleCodeLogin(event) {
+  event.preventDefault();
+  setLoginError("");
+  const code = String(document.getElementById("accessCodeInput")?.value || "").trim();
+  const submitBtn = event.target.querySelector('button[type="submit"]');
+  if (!code) { setLoginError("Saisissez votre code personnel."); return; }
+  if (submitBtn) submitBtn.disabled = true;
+  codeLoginInProgress = true;
+  try {
+    let authUser = authDb.currentUser;
+    if (!authUser || !authUser.isAnonymous) authUser = (await authDb.signInAnonymously()).user;
+    const snap = await getGroupDocRef().get();
+    if (!snap.exists) throw new Error("Les données du groupe ne sont pas encore initialisées.");
+    db = normalizeDbStructure(snap.data());
+    const codeHash = await hashAccessCode(code);
+    const account = (db.accessUsers || []).find((u) => u.codeHash === codeHash && u.active !== false);
+    if (!account) {
+      await authDb.signOut();
+      throw new Error("Code incorrect, désactivé ou non reconnu.");
+    }
+    currentAccessAccount = account;
+    sessionStorage.setItem(CODE_SESSION_KEY, account.id);
+    await subscribeUserData(authUser);
+    showAppShell();
+    document.getElementById("accessCodeInput").value = "";
+  } catch (err) {
+    console.error("Connexion par code impossible :", err);
+    const msg = err && err.message ? err.message : "";
+    if (err && err.code === "auth/operation-not-allowed") setLoginError("Active le fournisseur « Anonyme » dans Firebase Authentication pour autoriser la connexion par code.");
+    else if (err && err.code === "permission-denied") setLoginError("Firebase refuse l’accès au document du groupe pour ce compte. Les règles Firestore devront être adaptées pour la connexion par code.");
+    else if (err && err.code === "auth/network-request-failed") setLoginError("Problème réseau. Vérifiez votre connexion internet.");
+    else setLoginError(msg || "Connexion par code impossible. Vérifiez la connexion et réessayez.");
+  } finally {
+    codeLoginInProgress = false;
+    if (submitBtn) submitBtn.disabled = false;
+  }
 }
 
 async function handleLogin(event) {
@@ -382,6 +463,7 @@ async function handleLogin(event) {
   }
 
   if (submitBtn) submitBtn.disabled = true;
+  legacyLoginInProgress = true;
   try {
     const cred = await authDb.signInWithEmailAndPassword(email, password);
     await subscribeUserData(cred.user);
@@ -398,6 +480,7 @@ async function handleLogin(event) {
       setLoginError("Connexion impossible. Vérifiez vos identifiants.");
     }
   } finally {
+    legacyLoginInProgress = false;
     if (submitBtn) submitBtn.disabled = false;
   }
 }
@@ -408,6 +491,9 @@ async function logout() {
     unsubscribeDoc = null;
   }
   currentUser = null;
+  currentAccessAccount = null;
+  activeAuthUid = "";
+  try { sessionStorage.removeItem(CODE_SESSION_KEY); } catch (e) {}
   try {
     await authDb.signOut();
   } catch (e) {}
@@ -575,6 +661,12 @@ function applyRolePermissionsUi() {
 
   const isCu = currentUser.role === "cu";
   const isFinancier = currentUser.role === "financier" || currentUser.role === "cg";
+  const accessPanel = document.getElementById("accessUsersAdminPanel");
+  if (accessPanel) accessPanel.style.display = currentUser.role === "cg" ? "" : "none";
+  const backupButton = document.getElementById("backupButton");
+  if (backupButton) backupButton.style.display = currentUser.role === "cg" ? "" : "none";
+  const stampAdminPanel = document.getElementById("stampAdminPanel");
+  if (stampAdminPanel) stampAdminPanel.style.display = currentUser.role === "cg" ? "" : "none";
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     const tab = btn.dataset.tab;
@@ -1040,6 +1132,13 @@ function getCotisationMeta(cotType) {
 }
 
 async function toggleCotisationPayment(memberId, kind, cotId) {
+  if (kind === "scout") {
+    const member = (db.scouts || []).find((s) => s.id === memberId);
+    if (!member || !isBranchAllowedForCurrentUser(member.branche)) { alert("Accès non autorisé à cette unité."); return; }
+  } else if (currentUser && currentUser.role === "cu") {
+    alert("Tu peux gérer uniquement les cotisations des jeunes de ton unité.");
+    return;
+  }
   const key = `${kind}__${memberId}__${cotId}`;
   const isPaid = Boolean(db.cotisationPayments[key]);
   db.cotisationPayments[key] = !isPaid;
@@ -1051,6 +1150,7 @@ async function toggleCotisationPayment(memberId, kind, cotId) {
       date: new Date().toISOString().slice(0, 10),
       type: "recette",
       libelle: `${meta.label} (${memberId})`,
+      branche: kind === "scout" ? ((db.scouts || []).find((s) => s.id === memberId)?.branche || "") : ((db.chefs || []).find((c) => c.id === memberId)?.branche || ""),
       montant: meta.montant
     });
   }
@@ -1059,6 +1159,10 @@ async function toggleCotisationPayment(memberId, kind, cotId) {
 }
 
 function sendCotisationReminderWhatsApp(memberId, kind, cotId) {
+  if (kind === "scout") {
+    const member = (db.scouts || []).find((s) => s.id === memberId);
+    if (!member || !isBranchAllowedForCurrentUser(member.branche)) return;
+  } else if (currentUser && currentUser.role === "cu") return;
   const meta = getCotisationMeta(cotId);
   const wantWave = Boolean(document.getElementById("includeWaveInReminder")?.checked);
   const waveUrl = String(db.settings.wave_url || "").trim();
@@ -1208,14 +1312,15 @@ function buildDigitalStampHtml(dateLabel = "") {
   const cgNom = db.settings.cg_nom || "Chef de Groupe Obion";
   const cgTel = db.settings.cg_tel || "";
   const dt = dateLabel || new Date().toISOString().slice(0, 10);
+  const stampImage = String((db.settings && db.settings.cg_stamp_image) || "");
+  if (stampImage.startsWith("data:image/")) {
+    return `<div class="digital-stamp-uploaded"><img src="${escapeHtml(stampImage)}" alt="Cachet numérique Groupe OBION" /><div class="stamp-date">${escapeHtml(dt)}</div></div>`;
+  }
   return `
     <div class="digital-stamp" aria-label="Cachet numérique du Chef de Groupe">
-      <div>
-        <div>GROUPE OBION</div>
-        <div>CHEF DE GROUPE</div>
-        <div>${escapeHtml(cgNom)}</div>
-        ${cgTel ? `<div>${escapeHtml(cgTel)}</div>` : ""}
-        <div>${escapeHtml(dt)}</div>
+      <div class="stamp-inner">
+        <strong>GROUPE OBION</strong><span>CHEF DE GROUPE</span><b>${escapeHtml(cgNom)}</b>
+        ${cgTel ? `<span>${escapeHtml(cgTel)}</span>` : ""}<span>${escapeHtml(dt)}</span>
       </div>
     </div>
   `;
@@ -1234,7 +1339,7 @@ function populateReceiptScoutSelect() {
 function prefillReceiptFromScout() {
   const id = document.getElementById("rc_scout")?.value;
   const scout = (db.scouts || []).find((s) => s.id === id);
-  if (!scout) return;
+  if (!scout || !isBranchAllowedForCurrentUser(scout.branche)) return;
   document.getElementById("rc_detail").value = `${scout.prenom} ${scout.nom} — ${scout.branche}${scout.matricule ? ` (Mat: ${scout.matricule})` : ""}`;
 }
 
@@ -1242,6 +1347,7 @@ function generateReceipt(event) {
   event.preventDefault();
   const scoutId = document.getElementById("rc_scout").value;
   const scout = (db.scouts || []).find((s) => s.id === scoutId);
+  if (scout && !isBranchAllowedForCurrentUser(scout.branche)) { alert("Accès non autorisé à ce dossier."); return; }
   const numero = document.getElementById("rc_numero").value.trim() || `OBN-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
   const date = document.getElementById("rc_date").value || new Date().toISOString().slice(0, 10);
   const montant = Number(document.getElementById("rc_montant").value || 0);
@@ -1421,7 +1527,7 @@ function renderActivitiesAndProgram() {
   const progBox = document.getElementById("programListBox");
 
   if (actBox) {
-    const visibleActs = (db.activites || []).filter((a) => !a.branche || a.branche === "Toutes" || isBranchAllowedForCurrentUser(a.branche));
+    const visibleActs = (db.activites || []).filter((a) => currentUser && currentUser.role === "cu" ? Boolean(a.branche && a.branche !== "Toutes" && isBranchAllowedForCurrentUser(a.branche)) : (!a.branche || a.branche === "Toutes" || isBranchAllowedForCurrentUser(a.branche)));
     if (!visibleActs.length) {
       actBox.innerHTML = `<p class="muted">Aucune activité enregistrée.</p>`;
     } else {
@@ -1448,7 +1554,7 @@ function renderActivitiesAndProgram() {
   }
 
   if (progBox) {
-    const visibleProgs = (db.programmeEvents || []).filter((ev) => !ev.branche || ev.branche === "Toutes" || isBranchAllowedForCurrentUser(ev.branche));
+    const visibleProgs = (db.programmeEvents || []).filter((ev) => currentUser && currentUser.role === "cu" ? Boolean(ev.branche && ev.branche !== "Toutes" && isBranchAllowedForCurrentUser(ev.branche)) : (!ev.branche || ev.branche === "Toutes" || isBranchAllowedForCurrentUser(ev.branche)));
     if (!visibleProgs.length) {
       progBox.innerHTML = `<p class="muted">Aucun événement dans le programme.</p>`;
     } else {
@@ -1682,7 +1788,7 @@ function renderSmartRemindersPanel() {
   if (!box) return;
   const alerts = [];
 
-  if (db.settings.cot_nationale_deadline) {
+  if ((!currentUser || currentUser.role !== "cu") && db.settings.cot_nationale_deadline) {
     const dLeft = daysUntilDate(db.settings.cot_nationale_deadline);
     if (dLeft !== null && dLeft <= 14 && dLeft >= -3) {
       alerts.push({
@@ -1781,9 +1887,9 @@ function renderDashboard() {
 
   const visibleScouts = (db.scouts || []).filter((s) => isBranchAllowedForCurrentUser(s.branche));
   const totalScouts = visibleScouts.length;
-  const totalChefs = (db.chefs || []).length;
+  const totalChefs = (db.chefs || []).filter((c) => isBranchAllowedForCurrentUser(c.branche)).length;
   const totalRecettes = (db.finances || [])
-    .filter((f) => f.type === "recette")
+    .filter((f) => (currentUser && currentUser.role === "cu" ? Boolean(f.branche && isBranchAllowedForCurrentUser(f.branche)) : (!f.branche || isBranchAllowedForCurrentUser(f.branche))) && f.type === "recette")
     .reduce((acc, f) => acc + Number(f.montant || 0), 0);
   const alerts3Abs = visibleScouts.filter((s) => getConsecutiveAbsences(s.id) >= 3 && !db.parentMeetingsDone[s.id]);
 
@@ -1826,6 +1932,7 @@ function renderDashboard() {
   }
 
   if (logsBox) {
+    if (currentUser && currentUser.role === "cu") { logsBox.innerHTML = `<p class="muted small">Le journal global est réservé au Chef de Groupe.</p>`; return; }
     const items = (db.messageLogs || []).slice(0, 8);
     logsBox.innerHTML = items.length
       ? items.map((l) => `<div class="small border-bottom"><strong>${escapeHtml(l.category)}</strong> — ${escapeHtml(l.recipientLabel || "")} <span class="muted">(${escapeHtml(String(l.sentAt || "").slice(0, 16).replace("T", " "))})</span></div>`).join("")
@@ -1853,6 +1960,7 @@ function populateSettingsForm() {
   setVal("set_cot_mensuelle", s.cot_mensuelle_j);
   setVal("set_cot_nationale_deadline", s.cot_nationale_deadline);
   renderDigitalStampPreview();
+  renderAccessUsers();
 }
 
 async function saveSettings(event) {
@@ -1867,12 +1975,131 @@ async function saveSettings(event) {
   db.settings.cot_annuelle_j = Number(document.getElementById("set_cot_annuelle").value || 2500);
   db.settings.cot_mensuelle_j = Number(document.getElementById("set_cot_mensuelle").value || 500);
   db.settings.cot_nationale_deadline = document.getElementById("set_cot_nationale_deadline").value;
-  await persistDb("Mise à jour paramètres", db.settings.cg_nom);
+  const saved = await persistDb("Mise à jour paramètres", db.settings.cg_nom);
   renderAll();
-  alert("Paramètres enregistrés.");
+  alert(saved ? "Paramètres enregistrés et synchronisés." : "Paramètres conservés localement, mais non synchronisés. Vérifie la connexion avant de continuer.");
+}
+
+function canManageAccessUsers() { return Boolean(currentUser && currentUser.role === "cg"); }
+function roleDisplayName(role) {
+  return ({ cg: "Chef de Groupe", cu: "Chef d’Unité", cu_adjoint: "Chef d’Unité Adjoint", cu_assistant: "Chef d’Unité Assistant", financier: "Trésorier" })[role] || "Chef d’Unité";
+}
+function renderAccessUsers() {
+  const box = document.getElementById("accessUsersBox");
+  if (!box) return;
+  if (!canManageAccessUsers()) { box.innerHTML = `<p class="muted small">Gestion réservée au Chef de Groupe.</p>`; return; }
+  const users = db.accessUsers || [];
+  box.innerHTML = users.length ? `<div class="table-wrap"><table><thead><tr><th>Utilisateur</th><th>Rôle</th><th>Unité</th><th>État</th><th>Actions</th></tr></thead><tbody>
+    ${users.map((u) => `<tr><td>${escapeHtml(u.nom)}</td><td>${escapeHtml(roleDisplayName(u.role))}</td><td>${escapeHtml(["cu","cu_adjoint","cu_assistant"].includes(u.role) ? u.branche : "Groupe")}</td>
+    <td><span class="badge ${u.active !== false ? "badge-success" : "badge-warning"}">${u.active !== false ? "Actif" : "Désactivé"}</span></td>
+    <td class="actions-row"><button type="button" class="btn btn-sm btn-secondary" onclick="toggleAccessUser('${escapeHtml(u.id)}')">${u.active !== false ? "Désactiver" : "Réactiver"}</button>
+    <button type="button" class="btn btn-sm btn-info" onclick="resetAccessUserCode('${escapeHtml(u.id)}')">Nouveau code</button></td></tr>`).join("")}
+    </tbody></table></div>` : `<p class="muted small">Aucun compte par code créé pour le moment.</p>`;
+}
+async function addAccessUser(event) {
+  event.preventDefault();
+  if (!canManageAccessUsers()) { alert("Seul le Chef de Groupe peut créer les comptes."); return; }
+  const name = document.getElementById("accessUserName").value.trim();
+  const role = document.getElementById("accessUserRole").value;
+  const branch = normalizeBranch(document.getElementById("accessUserBranch").value);
+  if (!name) return;
+  const code = generateAccessCode();
+  const codeHash = await hashAccessCode(code);
+  const account = { id: uid("access"), nom: name, role, branche: ["cu","cu_adjoint","cu_assistant"].includes(role) ? branch : "Toutes",
+    codeHash, active: true, createdAt: new Date().toISOString(), createdBy: currentUser ? currentUser.uid : "" };
+  db.accessUsers = db.accessUsers || [];
+  db.accessUsers.push(account);
+  const saved = await persistDb("Création compte par code", `${name} — ${roleDisplayName(role)}`);
+  if (!saved) {
+    db.accessUsers = db.accessUsers.filter((u) => u.id !== account.id);
+    try { localStorage.setItem(BACKUP_KEY, JSON.stringify(db)); } catch (e) {}
+    alert("Le compte n’a pas pu être synchronisé. Vérifie la connexion avant de remettre un code.");
+    renderAccessUsers();
+    return;
+  }
+  document.getElementById("accessUserName").value = "";
+  const result = document.getElementById("newAccessCodeBox");
+  if (result) result.innerHTML = `<div class="hint"><strong>Code à remettre à ${escapeHtml(name)} :</strong><div class="access-code-value">${escapeHtml(code)}</div><button type="button" class="btn btn-sm btn-secondary" onclick="copyAccessCode('${code}')">Copier le code</button><p class="small muted mt-2">Le code ne sera plus affiché après avoir quitté cet écran. Conserve-le en lieu sûr.</p></div>`;
+  renderAccessUsers();
+}
+function copyAccessCode(code) {
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(code).then(() => alert("Code copié.")).catch(() => prompt("Copie ce code :", code));
+  else prompt("Copie ce code :", code);
+}
+async function toggleAccessUser(id) {
+  if (!canManageAccessUsers()) return;
+  const account = (db.accessUsers || []).find((u) => u.id === id);
+  if (!account) return;
+  const previous = account.active !== false;
+  account.active = !previous;
+  const saved = await persistDb(account.active ? "Réactivation compte" : "Désactivation compte", account.nom);
+  if (!saved) { account.active = previous; try { localStorage.setItem(BACKUP_KEY, JSON.stringify(db)); } catch (e) {} alert("Modification non synchronisée. Réessaie lorsque tu es en ligne."); }
+  renderAccessUsers();
+}
+async function resetAccessUserCode(id) {
+  if (!canManageAccessUsers()) return;
+  const account = (db.accessUsers || []).find((u) => u.id === id);
+  if (!account) return;
+  const code = generateAccessCode();
+  const previousHash = account.codeHash;
+  const previousActive = account.active;
+  account.codeHash = await hashAccessCode(code);
+  account.active = true;
+  const saved = await persistDb("Renouvellement code d’accès", account.nom);
+  if (!saved) {
+    account.codeHash = previousHash; account.active = previousActive;
+    try { localStorage.setItem(BACKUP_KEY, JSON.stringify(db)); } catch (e) {}
+    alert("Le nouveau code n’a pas pu être synchronisé. Réessaie en ligne.");
+    return;
+  }
+  const result = document.getElementById("newAccessCodeBox");
+  if (result) result.innerHTML = `<div class="hint"><strong>Nouveau code pour ${escapeHtml(account.nom)} :</strong><div class="access-code-value">${escapeHtml(code)}</div><button type="button" class="btn btn-sm btn-secondary" onclick="copyAccessCode('${code}')">Copier le code</button><p class="small muted mt-2">L’ancien code est désormais invalide.</p></div>`;
+  renderAccessUsers();
+}
+async function saveStampImage(event) {
+  if (!canManageAccessUsers()) { alert("Seul le Chef de Groupe peut modifier le cachet numérique."); return; }
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+  if (!file.type.startsWith("image/")) { alert("Choisis un fichier image pour ton cachet."); event.target.value = ""; return; }
+  try {
+    const dataUrl = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsDataURL(file); });
+    const img = await new Promise((resolve, reject) => { const image = new Image(); image.onload = () => resolve(image); image.onerror = reject; image.src = dataUrl; });
+    const scale = Math.min(1, 700 / Math.max(img.width, img.height));
+    const canvas = document.createElement("canvas"); canvas.width = Math.max(1, Math.round(img.width * scale)); canvas.height = Math.max(1, Math.round(img.height * scale));
+    canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+    const compressed = canvas.toDataURL("image/png");
+    if (compressed.length > 240000) { alert("L’image est trop volumineuse. Choisis une image plus légère (environ 180 Ko maximum)."); return; }
+    const previousStamp = db.settings.cg_stamp_image || "";
+    db.settings.cg_stamp_image = compressed;
+    const saved = await persistDb("Mise à jour cachet numérique", "Image du cachet du Chef de Groupe");
+    if (!saved) {
+      db.settings.cg_stamp_image = previousStamp;
+      try { localStorage.setItem(BACKUP_KEY, JSON.stringify(db)); } catch (e) {}
+      alert("Le cachet n’a pas pu être synchronisé. Réessaie lorsque tu es en ligne.");
+      return;
+    }
+    renderDigitalStampPreview();
+    alert("Cachet numérique enregistré.");
+  } catch (err) { console.error("Import cachet impossible :", err); alert("Impossible de lire cette image. Essaie un fichier PNG ou JPG."); }
+  finally { event.target.value = ""; }
+}
+async function removeStampImage() {
+  if (!canManageAccessUsers()) return;
+  if (!confirm("Retirer l’image du cachet ? Le cachet texte sera utilisé à la place.")) return;
+  const previousStamp = db.settings.cg_stamp_image || "";
+  db.settings.cg_stamp_image = "";
+  const saved = await persistDb("Suppression image cachet", "Retour au cachet texte");
+  if (!saved) {
+    db.settings.cg_stamp_image = previousStamp;
+    try { localStorage.setItem(BACKUP_KEY, JSON.stringify(db)); } catch (e) {}
+    alert("Le retrait du cachet n’a pas pu être synchronisé. Réessaie en ligne.");
+    return;
+  }
+  renderDigitalStampPreview();
 }
 
 function exportBackupJson() {
+  if (!currentUser || currentUser.role !== "cg") { alert("La sauvegarde complète est réservée au Chef de Groupe."); return; }
   const blob = new Blob([JSON.stringify(db, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -1882,11 +2109,13 @@ function exportBackupJson() {
 }
 
 async function restoreBackupJson(event) {
+  if (!currentUser || currentUser.role !== "cg") { alert("La restauration est réservée au Chef de Groupe."); return; }
   const file = event.target.files && event.target.files[0];
   if (!file) return;
   try {
     const text = await file.text();
     const parsed = JSON.parse(text);
+    if (!confirm("La restauration va remplacer les données actuellement chargées. As-tu exporté une sauvegarde récente ?")) return;
     db = normalizeDbStructure(parsed);
     await persistDb("Restauration sauvegarde JSON", file.name);
     renderAll();
@@ -1923,7 +2152,7 @@ function exportScoutsCsv() {
 function exportActivitiesCsv() {
   const header = ["Titre", "Date", "Date_Limite", "Branche", "Lieu", "Rappel_CU"];
   const lines = [header.join(";")];
-  (db.activites || []).forEach((a) => {
+  (db.activites || []).filter((a) => currentUser && currentUser.role === "cu" ? Boolean(a.branche && a.branche !== "Toutes" && isBranchAllowedForCurrentUser(a.branche)) : (!a.branche || a.branche === "Toutes" || isBranchAllowedForCurrentUser(a.branche))).forEach((a) => {
     lines.push([a.titre, a.date, a.date_limite_paiement || "", a.branche, a.lieu || "", a.forCu ? "Oui" : "Non"]
       .map((v) => `"${String(v ?? "").replaceAll('"', '""')}"`).join(";"));
   });
@@ -1938,7 +2167,7 @@ function exportActivitiesCsv() {
 function exportProgramCsv() {
   const header = ["Titre", "Date", "Rappel_Jours_Avant", "Branche", "Details"];
   const lines = [header.join(";")];
-  (db.programmeEvents || []).forEach((ev) => {
+  (db.programmeEvents || []).filter((ev) => currentUser && currentUser.role === "cu" ? Boolean(ev.branche && ev.branche !== "Toutes" && isBranchAllowedForCurrentUser(ev.branche)) : (!ev.branche || ev.branche === "Toutes" || isBranchAllowedForCurrentUser(ev.branche))).forEach((ev) => {
     lines.push([ev.titre, ev.date, ev.rappelJoursAvant || 7, ev.branche, ev.details || ""]
       .map((v) => `"${String(v ?? "").replaceAll('"', '""')}"`).join(";"));
   });
@@ -1951,12 +2180,12 @@ function exportProgramCsv() {
 }
 
 function printActivitiesReport() {
-  const rows = (db.activites || []).map((a) => `<tr><td>${escapeHtml(a.titre)}</td><td>${escapeHtml(a.date)}</td><td>${escapeHtml(a.branche)}</td><td>${escapeHtml(a.lieu || "-")}</td></tr>`).join("");
+  const rows = (db.activites || []).filter((a) => currentUser && currentUser.role === "cu" ? Boolean(a.branche && a.branche !== "Toutes" && isBranchAllowedForCurrentUser(a.branche)) : (!a.branche || a.branche === "Toutes" || isBranchAllowedForCurrentUser(a.branche))).map((a) => `<tr><td>${escapeHtml(a.titre)}</td><td>${escapeHtml(a.date)}</td><td>${escapeHtml(a.branche)}</td><td>${escapeHtml(a.lieu || "-")}</td></tr>`).join("");
   triggerPrintHtml(`<div class="print-document"><h1>GROUPE OBION — ACTIVITÉS</h1><table class="print-table"><thead><tr><th>Titre</th><th>Date</th><th>Branche</th><th>Lieu</th></tr></thead><tbody>${rows}</tbody></table><div class="print-signature">${buildDigitalStampHtml()}</div></div>`);
 }
 
 function printProgramReport() {
-  const rows = (db.programmeEvents || []).map((ev) => `<tr><td>${escapeHtml(ev.titre)}</td><td>${escapeHtml(ev.date)}</td><td>${escapeHtml(ev.branche)}</td><td>${escapeHtml(ev.details || "-")}</td></tr>`).join("");
+  const rows = (db.programmeEvents || []).filter((ev) => currentUser && currentUser.role === "cu" ? Boolean(ev.branche && ev.branche !== "Toutes" && isBranchAllowedForCurrentUser(ev.branche)) : (!ev.branche || ev.branche === "Toutes" || isBranchAllowedForCurrentUser(ev.branche))).map((ev) => `<tr><td>${escapeHtml(ev.titre)}</td><td>${escapeHtml(ev.date)}</td><td>${escapeHtml(ev.branche)}</td><td>${escapeHtml(ev.details || "-")}</td></tr>`).join("");
   triggerPrintHtml(`<div class="print-document"><h1>GROUPE OBION — PROGRAMME</h1><table class="print-table"><thead><tr><th>Événement</th><th>Date</th><th>Branche</th><th>Détails</th></tr></thead><tbody>${rows}</tbody></table><div class="print-signature">${buildDigitalStampHtml()}</div></div>`);
 }
 
@@ -1979,7 +2208,7 @@ function populateAdvancedSelects() {
   const actSel = document.getElementById("gf_activity");
   if (actSel) {
     const prev = actSel.value;
-    actSel.innerHTML = `<option value="">Choisir une activité</option>` + (db.activites || []).map((a) =>
+    actSel.innerHTML = `<option value="">Choisir une activité</option>` + (db.activites || []).filter((a) => currentUser && currentUser.role === "cu" ? Boolean(a.branche && a.branche !== "Toutes" && isBranchAllowedForCurrentUser(a.branche)) : (!a.branche || a.branche === "Toutes" || isBranchAllowedForCurrentUser(a.branche))).map((a) =>
       `<option value="${escapeHtml(a.id)}">${escapeHtml(a.titre)} (${escapeHtml(a.date)})</option>`
     ).join("");
     if (prev) actSel.value = prev;
@@ -2083,6 +2312,7 @@ async function addActivityFinancialLine(event) {
   event.preventDefault();
   const actId = document.getElementById("gf_activity").value;
   const act = (db.activites || []).find((a) => a.id === actId);
+  if (!act || !isBranchAllowedForCurrentUser(act.branche)) { alert("Choisis une activité de ton unité."); return; }
   const type = document.getElementById("gf_type").value;
   const label = document.getElementById("gf_label").value.trim();
   const amount = Number(document.getElementById("gf_amount").value || 0);
@@ -2091,6 +2321,7 @@ async function addActivityFinancialLine(event) {
   db.activityFinances.unshift({
     id: uid("af"),
     activityId: actId,
+    branche: act ? act.branche : "",
     activityTitle: act ? act.titre : "Activité",
     type,
     label,
@@ -2105,6 +2336,7 @@ async function addActivityFinancialLine(event) {
       date: new Date().toISOString().slice(0, 10),
       type,
       libelle: `${act ? act.titre : "Activité"} — ${label}`,
+      branche: act ? act.branche : "",
       montant: amount
     });
   }
@@ -2137,7 +2369,7 @@ async function submitAbsenceRequest(event) {
 async function saveAnnouncement(event) {
   event.preventDefault();
   const title = document.getElementById("gn_title").value.trim();
-  const unit = document.getElementById("gn_unit").value;
+  const unit = currentUser && currentUser.role === "cu" && currentUser.branche ? currentUser.branche : document.getElementById("gn_unit").value;
   const date = document.getElementById("gn_date").value;
   const body = document.getElementById("gn_body").value.trim();
 
@@ -2157,11 +2389,11 @@ async function saveAnnouncement(event) {
 function printScoutFile() {
   const scoutId = document.getElementById("gprint_scout")?.value;
   const scout = (db.scouts || []).find((s) => s.id === scoutId);
-  if (!scout) {
-    alert("Choisissez d'abord un jeune.");
+  if (!scout || !isBranchAllowedForCurrentUser(scout.branche)) {
+    alert("Choisissez un jeune de votre unité.");
     return;
   }
-  const progs = (db.progressions || []).filter((p) => p.scoutId === scout.id);
+  const progs = (db.progressions || []).filter((p) => p.scoutId === scout.id && isBranchAllowedForCurrentUser(p.branche));
   const html = `
     <div class="print-document">
       <h1>GROUPE OBION — FICHE SCOUT</h1>
@@ -2187,7 +2419,7 @@ function renderAdvancedModules() {
 
   const leadersBox = document.getElementById("leadersFullBox");
   if (leadersBox) {
-    leadersBox.innerHTML = (db.chefs || []).map((c) => `
+    leadersBox.innerHTML = (db.chefs || []).filter((c) => isBranchAllowedForCurrentUser(c.branche)).map((c) => `
       <div class="border-bottom small">
         <strong>${escapeHtml(c.nom)}</strong> — ${escapeHtml(c.poste || "Chef d'Unité")} (${escapeHtml(c.branche || "Groupe")})
         ${c.tel ? `• ${escapeHtml(c.tel)}` : ""}
@@ -2214,7 +2446,7 @@ function renderAdvancedModules() {
 
   const afBox = document.getElementById("activityFinanceBox");
   if (afBox) {
-    afBox.innerHTML = (db.activityFinances || []).map((f) => `
+    afBox.innerHTML = (db.activityFinances || []).filter((f) => { const a = (db.activites || []).find((x) => x.id === f.activityId); return currentUser && currentUser.role === "cu" ? Boolean(a && a.branche && a.branche !== "Toutes" && isBranchAllowedForCurrentUser(a.branche)) : (!a || !a.branche || a.branche === "Toutes" || isBranchAllowedForCurrentUser(a.branche)); }).map((f) => `
       <div class="border-bottom small"><strong>${escapeHtml(f.activityTitle)}</strong> (${escapeHtml(f.type)}) : ${escapeHtml(f.label)} — <strong>${escapeHtml(formatMoney(f.amount))}</strong></div>
     `).join("") || `<p class="muted small">Aucune ligne budgétaire d'activité.</p>`;
   }
@@ -2229,7 +2461,7 @@ function renderAdvancedModules() {
 
   const annBox = document.getElementById("announcementsBox");
   if (annBox) {
-    annBox.innerHTML = (db.announcements || []).map((a) => `
+    annBox.innerHTML = (db.announcements || []).filter((a) => !currentUser || currentUser.role !== "cu" || a.unit === "Toutes" || isBranchAllowedForCurrentUser(a.unit)).map((a) => `
       <div class="border-bottom small"><strong>${escapeHtml(a.title)}</strong> (${escapeHtml(a.unit)}) — ${escapeHtml(a.body)}</div>
     `).join("") || `<p class="muted small">Aucune annonce enregistrée.</p>`;
   }
@@ -2238,8 +2470,8 @@ function renderAdvancedModules() {
 function exportAdvancedCsv() {
   const header = ["Module", "Titre_ou_Nom", "Branche_ou_Unite", "Detail", "Date"];
   const lines = [header.join(";")];
-  (db.progressions || []).forEach((p) => lines.push(["Progression", p.scoutName, p.branche, `${p.competence} (${p.status})`, p.date || ""].map((v) => `"${String(v ?? "").replaceAll('"', '""')}"`).join(";")));
-  (db.activityFinances || []).forEach((f) => lines.push(["Finance_Activite", f.activityTitle, f.type, `${f.label} - ${f.amount}`, f.date || ""].map((v) => `"${String(v ?? "").replaceAll('"', '""')}"`).join(";")));
+  (db.progressions || []).filter((p) => isBranchAllowedForCurrentUser(p.branche)).forEach((p) => lines.push(["Progression", p.scoutName, p.branche, `${p.competence} (${p.status})`, p.date || ""].map((v) => `"${String(v ?? "").replaceAll('"', '""')}"`).join(";")));
+  (db.activityFinances || []).filter((f) => { const a = (db.activites || []).find((x) => x.id === f.activityId); return currentUser && currentUser.role === "cu" ? Boolean(a && a.branche && a.branche !== "Toutes" && isBranchAllowedForCurrentUser(a.branche)) : (!a || !a.branche || a.branche === "Toutes" || isBranchAllowedForCurrentUser(a.branche)); }).forEach((f) => lines.push(["Finance_Activite", f.activityTitle, f.type, `${f.label} - ${f.amount}`, f.date || ""].map((v) => `"${String(v ?? "").replaceAll('"', '""')}"`).join(";")));
   const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -2249,7 +2481,7 @@ function exportAdvancedCsv() {
 }
 
 function printAdvancedReport() {
-  const progs = (db.progressions || []).map((p) => `<tr><td>${escapeHtml(p.scoutName)}</td><td>${escapeHtml(p.branche)}</td><td>${escapeHtml(p.competence)}</td><td>${escapeHtml(p.status)}</td></tr>`).join("");
+  const progs = (db.progressions || []).filter((p) => isBranchAllowedForCurrentUser(p.branche)).map((p) => `<tr><td>${escapeHtml(p.scoutName)}</td><td>${escapeHtml(p.branche)}</td><td>${escapeHtml(p.competence)}</td><td>${escapeHtml(p.status)}</td></tr>`).join("");
   triggerPrintHtml(`<div class="print-document"><h1>GROUPE OBION — BILAN PROGRESSION &amp; GESTION</h1><table class="print-table"><thead><tr><th>Jeune</th><th>Branche</th><th>Étape</th><th>Statut</th></tr></thead><tbody>${progs}</tbody></table><div class="print-signature">${buildDigitalStampHtml()}</div></div>`);
 }
 
@@ -2283,13 +2515,49 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   authDb.onAuthStateChanged(async (user) => {
-    if (user) {
-      await subscribeUserData(user);
-      showAppShell();
-    } else {
+    if (!user) {
       currentUser = null;
+      currentAccessAccount = null;
+      activeAuthUid = "";
       document.getElementById("appShell").style.display = "none";
       document.getElementById("loginScreen").style.display = "grid";
+      return;
     }
+    if (activeAuthUid === user.uid && currentUser) {
+      showAppShell();
+      return;
+    }
+    if (!user.isAnonymous && legacyLoginInProgress) return;
+    if (user.isAnonymous) {
+      if (codeLoginInProgress) return;
+      let accountId = "";
+      try { accountId = sessionStorage.getItem(CODE_SESSION_KEY) || ""; } catch (e) {}
+      if (!accountId) {
+        document.getElementById("appShell").style.display = "none";
+        document.getElementById("loginScreen").style.display = "grid";
+        return;
+      }
+      try {
+        const snap = await getGroupDocRef().get();
+        if (!snap.exists) throw new Error("Document du groupe introuvable.");
+        db = normalizeDbStructure(snap.data());
+        currentAccessAccount = (db.accessUsers || []).find((u) => u.id === accountId && u.active !== false) || null;
+        if (!currentAccessAccount) {
+          sessionStorage.removeItem(CODE_SESSION_KEY);
+          await authDb.signOut();
+          setLoginError("Ce compte a été désactivé. Contacte le Chef de Groupe.");
+          return;
+        }
+        await subscribeUserData(user);
+        showAppShell();
+      } catch (err) {
+        console.error("Reprise de session par code impossible :", err);
+        setSyncBadge("Hors ligne (local)", "badge-warning");
+      }
+      return;
+    }
+    currentAccessAccount = null;
+    await subscribeUserData(user);
+    showAppShell();
   });
 });

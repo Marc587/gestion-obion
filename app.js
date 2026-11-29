@@ -14,10 +14,9 @@ if (!firebase.apps.length) {
 }
 const authDb = firebase.auth();
 const firestoreDb = firebase.firestore();
-let legacyLoginInProgress = false;
 firestoreDb.settings({
   merge: true,
-  experimentalAutoDetectLongPolling: true,
+  experimentalForceLongPolling: true,
   useFetchStreams: false,
   ignoreUndefinedProperties: true
 });
@@ -89,10 +88,8 @@ function normalizeWaPhone(phoneRaw) {
 
 const defaultData = {
   scouts: [],
-  chefs: [
-    { id: "chef_meute", nom: "Akissi Kouamé", poste: "Chef d'Unité", branche: "Meute", tel: "", matricule: "", email: "" },
-    { id: "chef_troupe", nom: "Yao Konan", poste: "Chef d'Unité", branche: "Troupe", tel: "", matricule: "", email: "" }
-  ],
+  // No demo staff: a fresh installation must not display fictitious chiefs.
+  chefs: [],
   activites: [],
   programmeEvents: [],
   presences: [],
@@ -125,6 +122,7 @@ let currentUser = null;
 let currentAccessAccount = null;
 let activeAuthUid = "";
 let codeLoginInProgress = false;
+let legacyLoginInProgress = false;
 const CODE_SESSION_KEY = "obion_code_account_v1";
 let lastReceiptText = "";
 let preparedParentMessages = [];
@@ -170,7 +168,7 @@ function normalizeDbStructure(raw) {
     notes: s.notes || ""
   })) : [];
 
-  merged.chefs = (Array.isArray(merged.chefs) && merged.chefs.length ? merged.chefs : cloneSafe(defaultData.chefs)).map((c) => ({
+  merged.chefs = (Array.isArray(merged.chefs) ? merged.chefs : []).map((c) => ({
     id: c.id || uid("chef"),
     nom: c.nom || "",
     poste: c.poste || c.role || "Chef d'Unité",
@@ -238,25 +236,34 @@ function mergeDbStates(remoteRaw, localRaw) {
     presences: mergeArrayById(remote.presences, local.presences),
     finances: mergeArrayById(remote.finances, local.finances),
     messageLogs: mergeArrayById(remote.messageLogs, local.messageLogs).slice(0, 500),
-    cuAckLogs: Object.assign({}, remote.cuAckLogs, local.cuAckLogs),
-    parentMeetingsDone: Object.assign({}, remote.parentMeetingsDone, local.parentMeetingsDone),
+    // Remote values win when the same key exists in both copies.
+    cuAckLogs: Object.assign({}, local.cuAckLogs, remote.cuAckLogs),
+    parentMeetingsDone: Object.assign({}, local.parentMeetingsDone, remote.parentMeetingsDone),
     cotisationsCustom: mergeArrayById(remote.cotisationsCustom, local.cotisationsCustom),
-    cotisationPayments: Object.assign({}, remote.cotisationPayments, local.cotisationPayments),
+    cotisationPayments: Object.assign({}, local.cotisationPayments, remote.cotisationPayments),
     transitions: mergeArrayById(remote.transitions, local.transitions),
     progressions: mergeArrayById(remote.progressions, local.progressions),
     activityFinances: mergeArrayById(remote.activityFinances, local.activityFinances),
     absenceRequests: mergeArrayById(remote.absenceRequests, local.absenceRequests),
     announcements: mergeArrayById(remote.announcements, local.announcements),
-    settings: Object.assign({}, remote.settings, local.settings)
+    settings: Object.assign({}, local.settings, remote.settings, {
+      roleOverrides: Object.assign({}, local.settings.roleOverrides || {}, remote.settings.roleOverrides || {})
+    })
   });
 }
 
 function resolveUserRoleProfile(authUser) {
+  const roleLabels = {
+    cg: "Chef de Groupe",
+    cu: "Chef d’Unité",
+    cu_adjoint: "Chef d’Unité Adjoint",
+    cu_assistant: "Chef d’Unité Assistant",
+    financier: "Trésorier"
+  };
   if (currentAccessAccount) {
     const account = currentAccessAccount;
     const accountRole = account.role || "cu";
     const unitRole = ["cu", "cu_adjoint", "cu_assistant"].includes(accountRole);
-    const roleLabels = { cg: "Chef de Groupe", cu: "Chef d’Unité", cu_adjoint: "Chef d’Unité Adjoint", cu_assistant: "Chef d’Unité Assistant", financier: "Trésorier" };
     return {
       uid: authUser.uid, email: "", role: unitRole ? "cu" : accountRole, accountRole,
       accessUserId: account.id, chefId: account.id, chefNom: account.nom || "Utilisateur SCOUT MANAGER",
@@ -277,7 +284,9 @@ function resolveUserRoleProfile(authUser) {
     if (!overrides[email] && (posteLower.includes("financier") || posteLower.includes("trésorier") || posteLower.includes("tresorier"))) role = "financier";
     return {
       uid: authUser.uid, email, role, chefId: matchedChef.id, chefNom: matchedChef.nom || email,
-      poste: matchedChef.poste || (role === "cg" ? "Chef de Groupe" : role === "financier" ? "Trésorier" : "Chef d’Unité"),
+      // If a role override exists, show the matching title instead of the
+      // outdated job title stored on the chef record.
+      poste: overrides[email] ? (roleLabels[role] || matchedChef.poste) : (matchedChef.poste || roleLabels[role] || "Chef d’Unité"),
       branche: role === "cu" ? normalizeBranch(matchedChef.branche || "Meute") : "Toutes"
     };
   }
@@ -358,7 +367,10 @@ async function subscribeUserData(authUser) {
   try {
     const snap = await docRef.get();
     if (snap.exists) {
-      db = localFallback ? mergeDbStates(snap.data(), localFallback) : normalizeDbStructure(snap.data());
+      // Firestore is the source of truth when online. Do not merge an old
+      // browser cache into it on login: stale cache can restore deleted data
+      // or overwrite newer role/settings values.
+      db = normalizeDbStructure(snap.data());
       await docRef.set(db);
     } else {
       await docRef.set(db);

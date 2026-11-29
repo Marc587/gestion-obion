@@ -274,19 +274,24 @@ function resolveUserRoleProfile(authUser) {
   const email = String((authUser && authUser.email) || "").trim().toLowerCase();
   const overrides = (db.settings && db.settings.roleOverrides) || {};
   const matchedChef = (db.chefs || []).find((c) => c.email && c.email === email);
+  // Compte administrateur CG du groupe Obion : l'identité reste authentifiée
+  // par Firebase, mais son rôle CG est fixé ici pour éviter qu'une ancienne
+  // fiche de maîtrise ou un cache lui attribue le rôle Chef d'Unité.
+  const CG_ADMIN_EMAIL = "koffimarc81@gmail.com";
   let role = "cu";
   if (overrides[email] && ["cg", "financier", "cu"].includes(overrides[email])) role = overrides[email];
   else if (email.includes("financier") || email.includes("tresor")) role = "financier";
   else if (email.includes("cg") || email.includes("chefdegroupe") || email.includes("obion.cg")) role = "cg";
+  if (email === CG_ADMIN_EMAIL) role = "cg";
   if (matchedChef) {
     const posteLower = String(matchedChef.poste || "").toLowerCase();
     if (!overrides[email] && (posteLower.includes("chef de groupe") || posteLower === "cg")) role = "cg";
     if (!overrides[email] && (posteLower.includes("financier") || posteLower.includes("trésorier") || posteLower.includes("tresorier"))) role = "financier";
     return {
-      uid: authUser.uid, email, role, chefId: matchedChef.id, chefNom: matchedChef.nom || email,
-      // If a role override exists, show the matching title instead of the
-      // outdated job title stored on the chef record.
-      poste: overrides[email] ? (roleLabels[role] || matchedChef.poste) : (matchedChef.poste || roleLabels[role] || "Chef d’Unité"),
+      uid: authUser.uid, email, role, chefId: matchedChef.id,
+      chefNom: role === "cg" ? (db.settings.cg_nom || "Chef de Groupe Obion") : (matchedChef.nom || email),
+      // CG doit rester affiché comme CG même si une ancienne fiche indique CU.
+      poste: role === "cg" ? "Chef de Groupe" : (overrides[email] ? (roleLabels[role] || matchedChef.poste) : (matchedChef.poste || roleLabels[role] || "Chef d’Unité")),
       branche: role === "cu" ? normalizeBranch(matchedChef.branche || "Meute") : "Toutes"
     };
   }

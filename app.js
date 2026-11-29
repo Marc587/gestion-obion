@@ -1,4 +1,4 @@
-code = r"""const firebaseConfig = {
+const firebaseConfig = {
   apiKey: "AIzaSyAjOKy6EDW4ga3WMdanlXoFl2zmZWakdFM",
   authDomain: "obion-9dd88.firebaseapp.com",
   databaseURL: "https://obion-9dd88-default-rtdb.europe-west1.firebasedatabase.app",

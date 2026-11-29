@@ -14,9 +14,10 @@ if (!firebase.apps.length) {
 }
 const authDb = firebase.auth();
 const firestoreDb = firebase.firestore();
+let legacyLoginInProgress = false;
 firestoreDb.settings({
   merge: true,
-  experimentalForceLongPolling: true,
+  experimentalAutoDetectLongPolling: true,
   useFetchStreams: false,
   ignoreUndefinedProperties: true
 });
@@ -124,7 +125,6 @@ let currentUser = null;
 let currentAccessAccount = null;
 let activeAuthUid = "";
 let codeLoginInProgress = false;
-let legacyLoginInProgress = false;
 const CODE_SESSION_KEY = "obion_code_account_v1";
 let lastReceiptText = "";
 let preparedParentMessages = [];

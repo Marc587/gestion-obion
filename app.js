@@ -317,9 +317,10 @@ async function persistDb(actionTitle = "Mise à jour", actionDetail = "") {
     localStorage.setItem(BACKUP_KEY, JSON.stringify(db));
     await docRef.set(finalDoc, { merge: true });
     setSyncBadge("Synchronisé", "badge-success");
-  } catch (err) {
-    setSyncBadge("Hors ligne (local)", "badge-warning");
-  }
+ } catch (err) {
+  console.error("Erreur de synchronisation Firestore :", err);
+  setSyncBadge("Hors ligne (local)", "badge-warning");
+}
 }
 
 async function subscribeUserData(authUser) {

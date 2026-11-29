@@ -1958,9 +1958,13 @@ document.addEventListener("DOMContentLoaded", () => {
   const today = new Date().toISOString().slice(0, 10);
   const pDate = document.getElementById("presenceDateInput");
   const rDate = document.getElementById("rc_date");
+
   if (pDate && !pDate.value) pDate.value = today;
   if (rDate && !rDate.value) rDate.value = today;
-  if (pDate) pDate.addEventListener("change", () => renderEffectifsAndPresences());
+
+  if (pDate) {
+    pDate.addEventListener("change", () => renderEffectifsAndPresences());
+  }
 
   authDb.onAuthStateChanged(async (user) => {
     if (user) {
@@ -1971,7 +1975,5 @@ document.addEventListener("DOMContentLoaded", () => {
       document.getElementById("appShell").style.display = "none";
       document.getElementById("loginScreen").style.display = "grid";
     }
-  });
-});
   });
 });

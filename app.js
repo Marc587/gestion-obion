@@ -20,7 +20,11 @@ firestoreDb.settings({
   ignoreUndefinedProperties: true
 });
 
+// Document partagé du Groupe OBION dans Firestore (évite d'isoler chaque compte sur un doc séparé)
+const GROUP_DOC_COLLECTION = "erp_obion";
+const GROUP_DOC_ID = "groupe_obion_principal";
 const BACKUP_KEY = "obion_erp_backup_v1";
+
 const BRANCHES = ["Oisillon", "Meute", "Troupe", "Chemin", "Route"];
 const UNIT_ALIASES = {
   "Oisillon": "Oisillon",
@@ -117,11 +121,9 @@ let currentUser = null;
 let lastReceiptText = "";
 let preparedParentMessages = [];
 let unsubscribeDoc = null;
-let saveTimer = null;
 
-function getDocRefForUser(user) {
-  const uidVal = (user && user.uid) ? user.uid : "groupe_principal";
-  return firestoreDb.collection("erp_obion").doc(uidVal);
+function getGroupDocRef() {
+  return firestoreDb.collection(GROUP_DOC_COLLECTION).doc(GROUP_DOC_ID);
 }
 
 function normalizeDbStructure(raw) {
@@ -308,19 +310,15 @@ async function persistDb(actionTitle = "Mise à jour", actionDetail = "") {
   } catch (e) {}
 
   if (!currentUser || !currentUser.uid) return;
-  const docRef = getDocRefForUser(currentUser);
+  const docRef = getGroupDocRef();
   setSyncBadge("Synchronisation...", "badge-warning");
   try {
-    const snap = await docRef.get();
-    const finalDoc = snap.exists ? mergeDbStates(snap.data(), db) : db;
-    db = finalDoc;
-    localStorage.setItem(BACKUP_KEY, JSON.stringify(db));
-    await docRef.set(finalDoc, { merge: true });
+    await docRef.set(db);
     setSyncBadge("Synchronisé", "badge-success");
- } catch (err) {
-  console.error("Erreur de synchronisation Firestore :", err);
-  setSyncBadge("Hors ligne (local)", "badge-warning");
-}
+  } catch (err) {
+    console.error("Erreur de synchronisation Firestore :", err);
+    setSyncBadge("Hors ligne (local)", "badge-warning");
+  }
 }
 
 async function subscribeUserData(authUser) {
@@ -336,17 +334,19 @@ async function subscribeUserData(authUser) {
   } catch (e) {}
   if (localFallback) db = normalizeDbStructure(localFallback);
 
-  const docRef = getDocRefForUser(authUser);
+  const docRef = getGroupDocRef();
   try {
     const snap = await docRef.get();
     if (snap.exists) {
       db = localFallback ? mergeDbStates(snap.data(), localFallback) : normalizeDbStructure(snap.data());
+      await docRef.set(db);
     } else {
       await docRef.set(db);
     }
     localStorage.setItem(BACKUP_KEY, JSON.stringify(db));
     setSyncBadge("Synchronisé", "badge-success");
   } catch (e) {
+    console.error("Erreur lecture initiale Firestore :", e);
     setSyncBadge("Hors ligne (local)", "badge-warning");
   }
 
@@ -363,7 +363,8 @@ async function subscribeUserData(authUser) {
     }
     setSyncBadge("Synchronisé", "badge-success");
     if (currentUser) renderAll();
-  }, () => {
+  }, (err) => {
+    console.error("Erreur écoute Firestore :", err);
     setSyncBadge("Hors ligne (local)", "badge-warning");
   });
 }
@@ -417,8 +418,161 @@ async function logout() {
   setLoginError("");
 }
 
+function injectDynamicControls() {
+  // 1. Bouton Wave Business direct pour le Financier / CG dans l'onglet Cotisations
+  const finControls = document.querySelector("#tab-finances .card-header-row .inline-controls");
+  if (finControls && !document.getElementById("openWaveBusinessBtn")) {
+    const waveBtn = document.createElement("button");
+    waveBtn.type = "button";
+    waveBtn.id = "openWaveBusinessBtn";
+    waveBtn.className = "btn btn-sm btn-info";
+    waveBtn.textContent = "Ouvrir Wave Business";
+    waveBtn.onclick = openWaveBusinessLink;
+    finControls.appendChild(waveBtn);
+  }
+
+  // 2. Liste des jeunes par statut de tenue dans l'onglet Effectifs
+  const tenueSummary = document.getElementById("tenueSummaryBox");
+  if (tenueSummary && !document.getElementById("tenueFilterSelect")) {
+    const filterWrap = document.createElement("div");
+    filterWrap.className = "inline-controls mt-2 no-print";
+    filterWrap.innerHTML = `
+      <label for="tenueFilterSelect" class="small">Filtrer par tenue :</label>
+      <select id="tenueFilterSelect" onchange="renderEffectifsAndPresences()" style="max-width:240px;">
+        <option value="Toutes">Toutes les tenues</option>
+        <option value="complete">Tenue complète</option>
+        <option value="confection">En confection</option>
+        <option value="partielle">Incomplète / partielle</option>
+        <option value="aucune">Pas encore / non acquise</option>
+      </select>
+    `;
+    tenueSummary.insertAdjacentElement("afterend", filterWrap);
+  }
+
+  // 3. Onglet dédié "Progression" et onglet "Maîtrise" dans la barre de navigation
+  const navTabs = document.querySelector("nav.tabs");
+  if (navTabs && !navTabs.querySelector('[data-tab="progression"]')) {
+    const progBtn = document.createElement("button");
+    progBtn.type = "button";
+    progBtn.className = "tab-btn";
+    progBtn.dataset.tab = "progression";
+    progBtn.textContent = "Progression";
+    progBtn.onclick = () => switchTab("progression");
+
+    const maitriseBtn = document.createElement("button");
+    maitriseBtn.type = "button";
+    maitriseBtn.className = "tab-btn";
+    maitriseBtn.dataset.tab = "maitrise";
+    maitriseBtn.textContent = "Maîtrise";
+    maitriseBtn.onclick = () => switchTab("maitrise");
+
+    const gestionBtn = navTabs.querySelector('[data-tab="gestion"]');
+    if (gestionBtn) {
+      navTabs.insertBefore(progBtn, gestionBtn);
+      navTabs.insertBefore(maitriseBtn, gestionBtn);
+    } else {
+      navTabs.appendChild(progBtn);
+      navTabs.appendChild(maitriseBtn);
+    }
+  }
+
+  const mainContainer = document.querySelector("main.container");
+  if (mainContainer && !document.getElementById("tab-progression")) {
+    const progPanel = document.createElement("section");
+    progPanel.id = "tab-progression";
+    progPanel.className = "tab-panel";
+    progPanel.innerHTML = `
+      <div class="page-intro">
+        <div>
+          <span class="eyebrow">SUIVI ÉDUCATIF</span>
+          <h2>Progression scoute par branche</h2>
+          <p class="muted">Enregistre et suis les étapes, badges et brevets des jeunes de ton unité.</p>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card no-print">
+          <h3>Enregistrer une étape / un badge</h3>
+          <form id="directProgressionForm" onsubmit="addProgressionFromTab(event)" class="form-stack mt-2">
+            <select id="dp_scout" required><option value="">Choisir un jeune</option></select>
+            <input type="text" id="dp_comp" placeholder="Étape, badge ou brevet (ex: Promesse, 1ère classe...)" required />
+            <select id="dp_status">
+              <option value="En cours">En cours</option>
+              <option value="Validé">Validé</option>
+              <option value="Badge attribué">Badge attribué</option>
+            </select>
+            <input type="date" id="dp_date" required />
+            <input type="text" id="dp_validateur" placeholder="Chef validateur" />
+            <textarea id="dp_note" rows="2" placeholder="Observation / référence du carnet de progression"></textarea>
+            <button type="submit" class="btn btn-primary">Enregistrer la progression</button>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-header-row">
+            <h3>Suivi des progressions</h3>
+            <select id="dp_filter_status" onchange="renderProgressionTab()" style="max-width:180px;">
+              <option value="Tous">Tous les statuts</option>
+              <option value="En cours">En cours</option>
+              <option value="Validé">Validé</option>
+              <option value="Badge attribué">Badge attribué</option>
+            </select>
+          </div>
+          <div id="directProgressionList" class="mt-2"></div>
+        </div>
+      </div>
+    `;
+    mainContainer.appendChild(progPanel);
+  }
+
+  if (mainContainer && !document.getElementById("tab-maitrise")) {
+    const maitrisePanel = document.createElement("section");
+    maitrisePanel.id = "tab-maitrise";
+    maitrisePanel.className = "tab-panel";
+    maitrisePanel.innerHTML = `
+      <div class="page-intro">
+        <div>
+          <span class="eyebrow">ENCADREMENT</span>
+          <h2>Maîtrise du Groupe OBION</h2>
+          <p class="muted">Chefs d'Unité, adjoints, assistants et accès associés à leur branche.</p>
+        </div>
+      </div>
+      <div class="card" id="maitriseAddCard">
+        <h3>Ajouter un responsable à la Maîtrise</h3>
+        <form id="maitriseForm" onsubmit="addLeaderFromMaitriseTab(event)" class="form-grid-3 mt-2">
+          <input type="text" id="mt_nom" placeholder="Nom et prénoms" required />
+          <select id="mt_poste">
+            <option value="Chef d'Unité">Chef d'Unité</option>
+            <option value="Chef d'Unité Adjoint">Chef d'Unité Adjoint</option>
+            <option value="Chef d'Unité Assistant">Chef d'Unité Assistant</option>
+            <option value="Financier">Financier</option>
+            <option value="Chef de Groupe">Chef de Groupe</option>
+          </select>
+          <select id="mt_branche">
+            <option value="Oisillon">Oisillon</option>
+            <option value="Meute">Meute</option>
+            <option value="Troupe">Troupe</option>
+            <option value="Chemin">Chemin</option>
+            <option value="Route">Route</option>
+            <option value="Groupe">Groupe entier</option>
+          </select>
+          <input type="tel" id="mt_tel" placeholder="Téléphone WhatsApp" />
+          <input type="email" id="mt_email" placeholder="E-mail de connexion (pour filtrer sa branche)" />
+          <input type="text" id="mt_matricule" placeholder="Matricule chef" />
+          <button type="submit" class="btn btn-primary">Ajouter à la Maîtrise</button>
+        </form>
+      </div>
+      <div class="card mt-3">
+        <h3>Liste de la Maîtrise</h3>
+        <div id="maitriseTableBox" class="mt-2"></div>
+      </div>
+    `;
+    mainContainer.appendChild(maitrisePanel);
+  }
+}
+
 function applyRolePermissionsUi() {
   if (!currentUser) return;
+  injectDynamicControls();
+
   const isCu = currentUser.role === "cu";
   const isFinancier = currentUser.role === "financier" || currentUser.role === "cg";
 
@@ -438,23 +592,30 @@ function applyRolePermissionsUi() {
 
   const brFilter = document.getElementById("presenceBranchFilter");
   const scBranche = document.getElementById("sc_branche");
+  const parentBranche = document.getElementById("parent_msg_branche");
+  const actBranche = document.getElementById("act_branche");
+  const progBranche = document.getElementById("prog_branche");
+
   if (isCu && currentUser.branche && currentUser.branche !== "Toutes") {
-    if (brFilter) {
-      brFilter.value = currentUser.branche;
-      brFilter.disabled = true;
-    }
-    if (scBranche) {
-      scBranche.value = currentUser.branche;
-      scBranche.disabled = true;
-    }
+    [brFilter, scBranche, parentBranche, actBranche, progBranche].forEach((sel) => {
+      if (!sel) return;
+      sel.value = currentUser.branche;
+      sel.disabled = true;
+    });
   } else {
-    if (brFilter) brFilter.disabled = false;
-    if (scBranche) scBranche.disabled = false;
+    [brFilter, scBranche, parentBranche, actBranche, progBranche].forEach((sel) => {
+      if (sel) sel.disabled = false;
+    });
   }
 
   const waveBtn = document.getElementById("openWaveBusinessBtn");
   if (waveBtn) {
     waveBtn.style.display = isFinancier ? "" : "none";
+  }
+
+  const maitriseAddCard = document.getElementById("maitriseAddCard");
+  if (maitriseAddCard) {
+    maitriseAddCard.style.display = isCu ? "none" : "";
   }
 }
 
@@ -480,9 +641,9 @@ function switchTab(tabName) {
   document.querySelectorAll(".tab-panel").forEach((p) => {
     p.classList.toggle("active", p.id === `tab-${tabName}`);
   });
-  if (tabName === "gestion") {
-    renderAdvancedModules();
-  }
+  if (tabName === "gestion") renderAdvancedModules();
+  if (tabName === "progression") renderProgressionTab();
+  if (tabName === "maitrise") renderMaitriseTab();
 }
 
 function toggleActionCenter() {
@@ -579,7 +740,8 @@ async function addScout(event) {
   const branchVal = (currentUser && currentUser.role === "cu" && currentUser.branche && currentUser.branche !== "Toutes")
     ? currentUser.branche
     : document.getElementById("sc_branche").value;
-  const matriculeVal = document.getElementById("sc_matricule").value.trim();
+  const canAssignMatricule = currentUser && (currentUser.role === "financier" || currentUser.role === "cg");
+  const matriculeVal = canAssignMatricule ? document.getElementById("sc_matricule").value.trim() : "";
 
   const scout = {
     id: uid("sc"),
@@ -738,14 +900,20 @@ function renderEffectifsAndPresences() {
   const branchFilter = (currentUser && currentUser.role === "cu" && currentUser.branche && currentUser.branche !== "Toutes")
     ? currentUser.branche
     : (document.getElementById("presenceBranchFilter")?.value || "Toutes");
+  const tenueFilter = document.getElementById("tenueFilterSelect")?.value || "Toutes";
 
-  const list = (db.scouts || []).filter((s) => {
+  const branchScouts = (db.scouts || []).filter((s) => {
     if (!isBranchAllowedForCurrentUser(s.branche)) return false;
     if (branchFilter !== "Toutes" && normalizeBranch(s.branche) !== normalizeBranch(branchFilter)) return false;
     return true;
   });
 
-  renderTenueSummary(list);
+  renderTenueSummary(branchScouts);
+
+  const list = branchScouts.filter((s) => {
+    if (tenueFilter !== "Toutes" && (s.tenue || "aucune") !== tenueFilter) return false;
+    return true;
+  });
 
   if (!list.length) {
     box.innerHTML = `<p class="muted">Aucun jeune enregistré pour ce filtre.</p>`;
@@ -1142,17 +1310,24 @@ function sendCurrentReceiptByWhatsApp() {
 // --- ACTIVITÉS, RAPPELS CU & PROGRAMME ---
 async function addActivity(event) {
   event.preventDefault();
+  const branchVal = (currentUser && currentUser.role === "cu" && currentUser.branche && currentUser.branche !== "Toutes")
+    ? currentUser.branche
+    : document.getElementById("act_branche").value;
+
   const act = {
     id: uid("act"),
     titre: document.getElementById("act_titre").value.trim(),
     date: document.getElementById("act_date").value,
     date_limite_paiement: document.getElementById("act_deadline").value,
-    branche: document.getElementById("act_branche").value,
+    branche: branchVal,
     lieu: document.getElementById("act_lieu").value.trim(),
     forCu: Boolean(document.getElementById("act_for_cu").checked)
   };
   db.activites.push(act);
   event.target.reset();
+  if (currentUser && currentUser.role === "cu" && currentUser.branche) {
+    document.getElementById("act_branche").value = currentUser.branche;
+  }
   await persistDb("Nouvelle activité", `${act.titre} (${act.date})`);
   renderAll();
 }
@@ -1193,17 +1368,24 @@ function remindCuForActivity(activityId) {
 
 async function addProgramEvent(event) {
   event.preventDefault();
+  const branchVal = (currentUser && currentUser.role === "cu" && currentUser.branche && currentUser.branche !== "Toutes")
+    ? currentUser.branche
+    : document.getElementById("prog_branche").value;
+
   const ev = {
     id: uid("prog"),
     titre: document.getElementById("prog_titre").value.trim(),
     date: document.getElementById("prog_date").value,
     rappelJoursAvant: Number(document.getElementById("prog_rappel_jours").value || 7),
-    branche: document.getElementById("prog_branche").value,
+    branche: branchVal,
     details: document.getElementById("prog_details").value.trim()
   };
   db.programmeEvents.push(ev);
   event.target.reset();
   document.getElementById("prog_rappel_jours").value = "7";
+  if (currentUser && currentUser.role === "cu" && currentUser.branche) {
+    document.getElementById("prog_branche").value = currentUser.branche;
+  }
   await persistDb("Ajout programme", `${ev.titre} (${ev.date})`);
   renderAll();
 }
@@ -1293,7 +1475,9 @@ function renderActivitiesAndProgram() {
 function prepareParentBroadcast(event) {
   event.preventDefault();
   const titre = String(document.getElementById("parent_msg_titre")?.value || "").trim();
-  const brancheRaw = String(document.getElementById("parent_msg_branche")?.value || "Toutes");
+  const brancheRaw = (currentUser && currentUser.role === "cu" && currentUser.branche && currentUser.branche !== "Toutes")
+    ? currentUser.branche
+    : String(document.getElementById("parent_msg_branche")?.value || "Toutes");
   const dateStr = String(document.getElementById("parent_msg_date")?.value || "").trim();
   const contenu = String(document.getElementById("parent_msg_contenu")?.value || "").trim();
   const cgNom = db.settings.cg_nom || "Chef de Groupe Obion";
@@ -1364,6 +1548,132 @@ function renderParentBroadcastRecipients() {
       <button type="button" class="btn btn-sm btn-whatsapp" onclick="sendPreparedParentMessage(${idx})">Ouvrir WhatsApp</button>
     </div>
   `).join("");
+}
+
+// --- ONGLET PROGRESSION & ONGLET MAÎTRISE ---
+async function addProgressionFromTab(event) {
+  event.preventDefault();
+  const scoutId = document.getElementById("dp_scout").value;
+  const scout = (db.scouts || []).find((s) => s.id === scoutId);
+  if (!scout || !isBranchAllowedForCurrentUser(scout.branche)) return;
+
+  const comp = document.getElementById("dp_comp").value.trim();
+  db.progressions.unshift({
+    id: uid("prog_sc"),
+    scoutId,
+    scoutName: `${scout.prenom} ${scout.nom}`,
+    branche: scout.branche,
+    competence: comp,
+    status: document.getElementById("dp_status").value,
+    date: document.getElementById("dp_date").value,
+    validateur: document.getElementById("dp_validateur").value.trim() || (currentUser ? currentUser.chefNom : ""),
+    note: document.getElementById("dp_note").value.trim()
+  });
+  event.target.reset();
+  const dpDate = document.getElementById("dp_date");
+  if (dpDate) dpDate.value = new Date().toISOString().slice(0, 10);
+  await persistDb("Progression scoute", `${scout.prenom} ${scout.nom} — ${comp}`);
+  renderAll();
+}
+
+function renderProgressionTab() {
+  const sel = document.getElementById("dp_scout");
+  const listBox = document.getElementById("directProgressionList");
+  if (!sel || !listBox) return;
+
+  const visibleScouts = (db.scouts || []).filter((s) => isBranchAllowedForCurrentUser(s.branche));
+  const prev = sel.value;
+  sel.innerHTML = `<option value="">Choisir un jeune</option>` + visibleScouts.map((s) =>
+    `<option value="${escapeHtml(s.id)}">${escapeHtml(s.prenom)} ${escapeHtml(s.nom)} (${escapeHtml(s.branche)})</option>`
+  ).join("");
+  if (prev) sel.value = prev;
+
+  const statusFilter = document.getElementById("dp_filter_status")?.value || "Tous";
+  const items = (db.progressions || []).filter((p) => {
+    if (!isBranchAllowedForCurrentUser(p.branche)) return false;
+    if (statusFilter !== "Tous" && p.status !== statusFilter) return false;
+    return true;
+  });
+
+  if (!items.length) {
+    listBox.innerHTML = `<p class="muted small">Aucune étape de progression enregistrée pour ce filtre.</p>`;
+    return;
+  }
+
+  listBox.innerHTML = items.map((p) => `
+    <div class="alert-item alert-info">
+      <div>
+        <strong>${escapeHtml(p.scoutName)}</strong> (${escapeHtml(p.branche)})<br>
+        <span class="small">${escapeHtml(p.competence)} — ${escapeHtml(p.date || "")} ${p.validateur ? `• Par ${escapeHtml(p.validateur)}` : ""}</span>
+        ${p.note ? `<br><span class="small muted">${escapeHtml(p.note)}</span>` : ""}
+      </div>
+      <span class="badge ${p.status === "Badge attribué" ? "badge-success" : "badge-info"}">${escapeHtml(p.status)}</span>
+    </div>
+  `).join("");
+}
+
+async function addLeaderFromMaitriseTab(event) {
+  event.preventDefault();
+  if (currentUser && currentUser.role === "cu") {
+    alert("Réservé au Chef de Groupe / Financier.");
+    return;
+  }
+  const leader = {
+    id: uid("chef"),
+    nom: document.getElementById("mt_nom").value.trim(),
+    poste: document.getElementById("mt_poste").value,
+    branche: normalizeBranch(document.getElementById("mt_branche").value),
+    tel: document.getElementById("mt_tel").value.trim(),
+    email: document.getElementById("mt_email").value.trim().toLowerCase(),
+    matricule: document.getElementById("mt_matricule").value.trim()
+  };
+  db.chefs.push(leader);
+  event.target.reset();
+  await persistDb("Ajout Maîtrise", `${leader.nom} — ${leader.poste} (${leader.branche})`);
+  renderAll();
+}
+
+function renderMaitriseTab() {
+  const box = document.getElementById("maitriseTableBox");
+  if (!box) return;
+  const visibleChefs = (db.chefs || []).filter((c) => {
+    if (!currentUser || currentUser.role !== "cu") return true;
+    return normalizeBranch(c.branche) === normalizeBranch(currentUser.branche);
+  });
+
+  if (!visibleChefs.length) {
+    box.innerHTML = `<p class="muted">Aucun responsable enregistré.</p>`;
+    return;
+  }
+
+  box.innerHTML = `
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Nom &amp; Prénoms</th>
+            <th>Poste</th>
+            <th>Branche</th>
+            <th>Téléphone</th>
+            <th>E-mail / Accès</th>
+            <th>Matricule</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${visibleChefs.map((c) => `
+            <tr>
+              <td><strong>${escapeHtml(c.nom)}</strong></td>
+              <td>${escapeHtml(c.poste || "Chef d'Unité")}</td>
+              <td>${escapeHtml(c.branche || "Groupe")}</td>
+              <td>${escapeHtml(c.tel || "-")}</td>
+              <td>${escapeHtml(c.email || "-")}</td>
+              <td>${escapeHtml(c.matricule || "-")}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
 }
 
 // --- BANDEAU CENTRALISÉ "À TRAITER MAINTENANT" ---
@@ -1752,20 +2062,21 @@ async function addProgression(event) {
   const scout = (db.scouts || []).find((s) => s.id === scoutId);
   if (!scout || !isBranchAllowedForCurrentUser(scout.branche)) return;
 
+  const comp = document.getElementById("gp_comp").value.trim();
   db.progressions.unshift({
     id: uid("prog_sc"),
     scoutId,
     scoutName: `${scout.prenom} ${scout.nom}`,
     branche: scout.branche,
-    competence: document.getElementById("gp_comp").value.trim(),
+    competence: comp,
     status: document.getElementById("gp_status").value,
     date: document.getElementById("gp_date").value,
     validateur: document.getElementById("gp_validateur").value.trim(),
     note: document.getElementById("gp_note").value.trim()
   });
   event.target.reset();
-  await persistDb("Progression scoute", `${scout.prenom} ${scout.nom} — ${document.getElementById("gp_comp")?.value || ""}`);
-  renderAdvancedModules();
+  await persistDb("Progression scoute", `${scout.prenom} ${scout.nom} — ${comp}`);
+  renderAll();
 }
 
 async function addActivityFinancialLine(event) {
@@ -1952,6 +2263,8 @@ function renderAll() {
   renderCotisationsSuivi();
   renderActivitiesAndProgram();
   renderParentBroadcastRecipients();
+  renderProgressionTab();
+  renderMaitriseTab();
   renderAdvancedModules();
 }
 
@@ -1959,9 +2272,11 @@ document.addEventListener("DOMContentLoaded", () => {
   const today = new Date().toISOString().slice(0, 10);
   const pDate = document.getElementById("presenceDateInput");
   const rDate = document.getElementById("rc_date");
+  const dpDate = document.getElementById("dp_date");
 
   if (pDate && !pDate.value) pDate.value = today;
   if (rDate && !rDate.value) rDate.value = today;
+  if (dpDate && !dpDate.value) dpDate.value = today;
 
   if (pDate) {
     pDate.addEventListener("change", () => renderEffectifsAndPresences());

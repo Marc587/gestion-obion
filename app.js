@@ -238,7 +238,7 @@ function startRealtimeSync() {
 }
 
 /* LOGOS (DISTRICT À GAUCHE, GROUPE À DROITE) & CACHET */
-function getPrintHeaderWithSideLogos(titleText, subtitleText = "") {
+function getHeaderWithSideLogos(titleText, subtitleText = "") {
   const s = db.settings || {};
   const logoDistrict = s.logo_district || "logo-district.jpg";
   const logoGroupe = s.logo_groupe || "logo.jpg";
@@ -263,32 +263,141 @@ function getPrintHeaderWithSideLogos(titleText, subtitleText = "") {
   `;
 }
 
-function getPrintCachetHtml(label = "GROUPE OBION · DIRECTION & TRÉSORERIE") {
+
+function getPrintCachetHtml(label = "GROUPE OBION · DIRECTION") {
   if (!db.settings || !db.settings.cachet_actif) return "";
+
   const s = db.settings;
   const cgNom = s.cg_nom || "Chef de Groupe Obion";
   const dateStr = new Date().toLocaleDateString("fr-FR");
   const logoGroupe = s.logo_groupe || "logo.jpg";
 
+  const reference =
+    s.cachet_reference ||
+    "Groupe Scout Obion · Saint Bernard d’Adiopodoumé";
+
+  const cgTel = s.cg_tel || "";
+  const cgMatricule = s.cg_matricule || "";
+
   return `
-    <div style="margin-top:24px; display:flex; justify-content:flex-end; page-break-inside:avoid;">
-      <div style="width:186px; height:186px; border:3px double #1b4332; border-radius:50%; color:#1b4332; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:12px; transform:rotate(-6deg); background:rgba(27,67,50,0.02); print-color-adjust:exact; -webkit-print-color-adjust:exact;">
-        <img src="${escapeHtml(logoGroupe)}" alt="Cachet Groupe OBION"
-          style="width:28px; height:28px; border-radius:50%; object-fit:cover; margin-bottom:4px; border:1px solid #1b4332;"
-          onerror="this.style.display='none'">
-        <div style="font-size:0.68rem; font-weight:800; letter-spacing:0.04em; line-height:1.25; border-top:1px solid #1b4332; border-bottom:1px solid #1b4332; padding:3px 4px; width:100%;">
+    <div style="
+      margin-top:24px;
+      display:flex;
+      justify-content:flex-end;
+      page-break-inside:avoid;
+    ">
+      <div style="
+        box-sizing:border-box;
+        width:280px;
+        min-height:150px;
+        border:2px solid #1b4332;
+        border-radius:0;
+        color:#1b4332;
+        display:flex;
+        flex-direction:column;
+        align-items:center;
+        justify-content:center;
+        text-align:center;
+        padding:12px 16px;
+        transform:none;
+        background:rgba(27,67,50,0.02);
+        font-family:Arial,sans-serif;
+        line-height:1.3;
+        print-color-adjust:exact;
+        -webkit-print-color-adjust:exact;
+      ">
+
+        <img
+          src="${escapeHtml(logoGroupe)}"
+          alt="Logo Groupe Obion"
+          style="
+            width:32px;
+            height:32px;
+            object-fit:contain;
+            margin-bottom:5px;
+          "
+          onerror="this.style.display='none'"
+        >
+
+        <div style="
+          font-size:0.68rem;
+          font-weight:800;
+          letter-spacing:0.06em;
+          text-transform:uppercase;
+        ">
+          GROUPE SCOUT OBION
+        </div>
+
+        <div style="
+          font-size:0.62rem;
+          margin-top:2px;
+        ">
+          Saint Bernard d’Adiopodoumé
+        </div>
+
+        <div style="
+          width:100%;
+          border-top:1px solid #1b4332;
+          border-bottom:1px solid #1b4332;
+          padding:5px 0;
+          margin:7px 0;
+          font-size:0.7rem;
+          font-weight:800;
+          text-transform:uppercase;
+        ">
           ${escapeHtml(label)}
         </div>
-        <div style="font-size:0.7rem; font-weight:700; margin-top:4px; line-height:1.2;">
+
+        <div style="
+          font-size:0.78rem;
+          font-weight:800;
+          text-transform:uppercase;
+        ">
           ${escapeHtml(cgNom)}
         </div>
-        <div style="font-size:0.65rem; color:#2d6a4f; margin-top:3px;">
+
+        <div style="
+          font-size:0.68rem;
+          font-weight:700;
+          margin-top:2px;
+        ">
+          CHEF DE GROUPE
+        </div>
+
+        <div style="
+          font-size:0.62rem;
+          margin-top:5px;
+        ">
+          ${escapeHtml(reference)}
+        </div>
+
+        ${
+          cgMatricule
+            ? `<div style="font-size:0.62rem;margin-top:3px;">
+                 Matricule : ${escapeHtml(cgMatricule)}
+               </div>`
+            : ""
+        }
+
+        ${
+          cgTel
+            ? `<div style="font-size:0.62rem;margin-top:2px;">
+                 Tél. : ${escapeHtml(cgTel)}
+               </div>`
+            : ""
+        }
+
+        <div style="
+          font-size:0.62rem;
+          margin-top:5px;
+        ">
           Émis le ${escapeHtml(dateStr)}
         </div>
       </div>
     </div>
   `;
 }
+
 
 function triggerPrintHtml(html) {
   const pz = document.getElementById("printZone");

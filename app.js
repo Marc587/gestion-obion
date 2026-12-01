@@ -1740,7 +1740,6 @@ function renderCotisationsSuivi() {
     `;
   }).join("") : `<tr><td colspan="5" style="text-align:center; color:var(--muted);">Aucun jeune.</td></tr>`;
 }
-```[cite: 2, 4]
 
 async function confirmAnnuelleByMatricule(scoutId, matVal) {
   if (!canManageFinances()) return;

@@ -1209,7 +1209,7 @@ async function deleteActivite(id) {
 }
 
 function printProgrammeAnnuel() {
-  const list = getScopedProgramme();
+  const list = getProgrammeAnnuelItems("all");
   const scopeLabel = isCU() ? `CU — Branche ${currentUser.branche}` : "Groupe OBION";
   triggerPrintHtml(`
     ${getPrintHeaderWithSideLogos("PROGRAMME D'ACTIVITÉS ANNUEL — GROUPE OBION", `Périmètre : ${scopeLabel}`)}

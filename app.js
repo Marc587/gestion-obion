@@ -1486,7 +1486,6 @@ async function saveProgReferentiel(e) {
   closeModal();
   await persistDb("Mise à jour référentiel progression", "Étapes par branche");
 }
-```[cite: 2, 4]
 
 function openPedagoModal(scoutId) {
   const s = db.scouts.find((x) => x.id === scoutId);

@@ -265,11 +265,26 @@ function getPrintHeaderWithSideLogos(titleText, subtitleText = "") {
 
 function getPrintCachetHtml(label = "GROUPE OBION · DIRECTION & TRÉSORERIE") {
   if (!db.settings || !db.settings.cachet_actif) return "";
+  const s = db.settings;
+  const cgNom = s.cg_nom || "Chef de Groupe Obion";
+  const dateStr = new Date().toLocaleDateString("fr-FR");
+  const logoGroupe = s.logo_groupe || "logo.jpg";
+
   return `
-    <div style="margin-top:20px; display:flex; justify-content:flex-end;">
-      <div style="border:2px solid #1b4332; color:#1b4332; padding:8px 14px; border-radius:8px; font-weight:700; font-size:0.82rem; transform:rotate(-2deg);">
-        ${escapeHtml(label)}<br>
-        <span style="font-size:0.72rem; font-weight:600;">${escapeHtml(db.settings.cg_nom || "Chef de Groupe Obion")}</span>
+    <div style="margin-top:24px; display:flex; justify-content:flex-end; page-break-inside:avoid;">
+      <div style="width:186px; height:186px; border:3px double #1b4332; border-radius:50%; color:#1b4332; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:12px; transform:rotate(-6deg); background:rgba(27,67,50,0.02); print-color-adjust:exact; -webkit-print-color-adjust:exact;">
+        <img src="${escapeHtml(logoGroupe)}" alt="Cachet Groupe OBION"
+          style="width:28px; height:28px; border-radius:50%; object-fit:cover; margin-bottom:4px; border:1px solid #1b4332;"
+          onerror="this.style.display='none'">
+        <div style="font-size:0.68rem; font-weight:800; letter-spacing:0.04em; line-height:1.25; border-top:1px solid #1b4332; border-bottom:1px solid #1b4332; padding:3px 4px; width:100%;">
+          ${escapeHtml(label)}
+        </div>
+        <div style="font-size:0.7rem; font-weight:700; margin-top:4px; line-height:1.2;">
+          ${escapeHtml(cgNom)}
+        </div>
+        <div style="font-size:0.65rem; color:#2d6a4f; margin-top:3px;">
+          Émis le ${escapeHtml(dateStr)}
+        </div>
       </div>
     </div>
   `;

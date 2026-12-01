@@ -44,6 +44,7 @@ const defaultData = {
   settings: {
     cg_nom: "Chef de Groupe Obion",
     cg_tel: "",
+    paroisse: "Paroisse St Bernard d'Adiopodoumé",
     wave_url: "",
     logo_app: "logo-app.jpg",
     logo_district: "logo-district.jpg",
@@ -52,7 +53,8 @@ const defaultData = {
     cot_j_total: 2500,
     cot_j_ascci: 2085,
     cot_j_groupe: 415,
-    cot_mens_j: 500,
+    cot_mens_j: 1000,
+    cot_mens_chef: 2000,
     pins: {
       cg: "1111",
       financier: "2222",
@@ -87,6 +89,8 @@ function normalizeDb(raw) {
     settings: {
       ...base.settings,
       ...(raw.settings || {}),
+      cot_mens_j: raw.settings && raw.settings.cot_mens_j !== undefined ? Number(raw.settings.cot_mens_j) : base.settings.cot_mens_j,
+      cot_mens_chef: raw.settings && raw.settings.cot_mens_chef !== undefined ? Number(raw.settings.cot_mens_chef) : base.settings.cot_mens_chef,
       pins: {
         ...base.settings.pins,
         ...((raw.settings && raw.settings.pins) || {})
@@ -159,6 +163,20 @@ function setSyncStatus(text, ok = true) {
   el.style.background = ok ? "rgba(22, 163, 74, 0.25)" : "rgba(220, 38, 38, 0.28)";
 }
 
+function createReversalEntry({ date, categorie, montant, originalLibelle, reason }) {
+  const cleanMontant = Math.abs(Number(montant || 0));
+  if (cleanMontant <= 0) return null;
+  return {
+    id: uid("fin_rev"),
+    date: date || new Date().toISOString().slice(0, 10),
+    type: "sortie",
+    categorie: `${categorie || "Trésorerie"} (Contre-passation)`,
+    libelle: `ANNULATION / CONTRE-PASSATION — ${originalLibelle}${reason ? " (" + reason + ")" : ""}`,
+    montant: cleanMontant,
+    isReversal: true
+  };
+}
+
 async function persistDb(auditAction = "", auditDetail = "") {
   if (auditAction && currentUser) {
     db.auditLog.unshift({
@@ -184,8 +202,6 @@ async function persistDb(auditAction = "", auditDetail = "") {
     return;
   }
 
-  // Chaque sauvegarde est mise en file pour éviter qu'une modification rapide
-  // soit perdue pendant qu'une écriture Firestore précédente est en cours.
   const snapshotToSave = cloneSafe(db);
   cloudWriteQueue = cloudWriteQueue.catch(() => {}).then(async () => {
     if (!cloudAvailable) return;
@@ -213,20 +229,20 @@ function startRealtimeSync() {
   unsubscribeRealtime = docRefObion.onSnapshot(
     (snap) => {
       cloudReady = true;
-      cloudAvailable = true;
-      if (snap && snap.exists && !isSavingCloud) {
-        db = normalizeDb(snap.data());
-        try {
-          localStorage.setItem(BACKUP_KEY, JSON.stringify(db));
-        } catch (e) {}
-        if (currentUser) renderAllViews();
-      } else if (snap && !snap.exists) {
-        // Ne crée pas automatiquement un document vide : cela évite de remplacer
-        // ou de masquer des données enregistrées sous un autre document.
+      if (snap && snap.exists) {
+        cloudAvailable = true;
+        if (!isSavingCloud) {
+          db = normalizeDb(snap.data());
+          try {
+            localStorage.setItem(BACKUP_KEY, JSON.stringify(db));
+          } catch (e) {}
+          if (currentUser) renderAllViews();
+        }
+        setSyncStatus("☁️ Connecté au cloud", true);
+      } else {
+        cloudAvailable = false;
         setSyncStatus("⚠️ Document groupe absent", false);
-        return;
       }
-      setSyncStatus("☁️ Connecté au cloud", true);
     },
     (err) => {
       console.error("Erreur onSnapshot:", err);
@@ -237,7 +253,7 @@ function startRealtimeSync() {
   );
 }
 
-/* LOGOS (DISTRICT À GAUCHE, GROUPE À DROITE) & CACHET */
+/* LOGOS (DISTRICT À GAUCHE, GROUPE À DROITE) & CACHET DROIT */
 function getHeaderWithSideLogos(titleText, subtitleText = "") {
   const s = db.settings || {};
   const logoDistrict = s.logo_district || "logo-district.jpg";
@@ -263,34 +279,54 @@ function getHeaderWithSideLogos(titleText, subtitleText = "") {
   `;
 }
 
+function getPrintHeaderWithSideLogos(titleText, subtitleText = "") {
+  return getHeaderWithSideLogos(titleText, subtitleText);
+}
 
-function getPrintCachetHtml(label = "GROUPE OBION · DIRECTION & TRÉSORERIE") {
+function getPrintCachetHtml(label = "VALIDATION OFFICIELLE") {
   if (!db.settings || !db.settings.cachet_actif) return "";
   const s = db.settings;
   const cgNom = s.cg_nom || "Chef de Groupe Obion";
+  const cgTel = s.cg_tel ? `Tél. : ${s.cg_tel}` : "";
+  const paroisse = s.paroisse || "Paroisse St Bernard d'Adiopodoumé";
   const dateStr = new Date().toLocaleDateString("fr-FR");
-  const logoGroupe = s.logo_groupe || "logo.jpg";
 
   return `
-    <div style="margin-top:24px; display:flex; justify-content:flex-end; page-break-inside:avoid;">
-      <div style="width:186px; height:186px; border:3px double #1b4332; border-radius:50%; color:#1b4332; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:12px; transform:rotate(-6deg); background:rgba(27,67,50,0.02); print-color-adjust:exact; -webkit-print-color-adjust:exact;">
-        <img src="${escapeHtml(logoGroupe)}" alt="Cachet Groupe OBION"
-          style="width:28px; height:28px; border-radius:50%; object-fit:cover; margin-bottom:4px; border:1px solid #1b4332;"
-          onerror="this.style.display='none'">
-        <div style="font-size:0.68rem; font-weight:800; letter-spacing:0.04em; line-height:1.25; border-top:1px solid #1b4332; border-bottom:1px solid #1b4332; padding:3px 4px; width:100%;">
+    <div style="margin-top:22px; display:flex; justify-content:flex-end; page-break-inside:avoid;">
+      <div style="
+        border:2px solid #1b4332;
+        color:#1b4332;
+        background:#ffffff;
+        padding:10px 16px;
+        border-radius:8px;
+        font-size:0.8rem;
+        line-height:1.4;
+        text-align:center;
+        min-width:235px;
+        print-color-adjust:exact;
+        -webkit-print-color-adjust:exact;
+      ">
+        <div style="font-weight:800; text-transform:uppercase; letter-spacing:0.03em;">
           ${escapeHtml(label)}
         </div>
-        <div style="font-size:0.7rem; font-weight:700; margin-top:4px; line-height:1.2;">
+        <div style="font-size:0.74rem; font-weight:700; color:#334155; margin-top:2px;">
+          ${escapeHtml(paroisse)}
+        </div>
+        <div style="border-top:1px solid #cbd5e1; margin:6px 0;"></div>
+        <div style="font-weight:800; color:#0f172a;">
           ${escapeHtml(cgNom)}
         </div>
-        <div style="font-size:0.65rem; color:#2d6a4f; margin-top:3px;">
-          Émis le ${escapeHtml(dateStr)}
+        <div style="font-size:0.74rem; font-weight:700; color:#1b4332;">
+          Chef de Groupe (CG)
+        </div>
+        ${cgTel ? `<div style="font-size:0.72rem; color:#475569; margin-top:2px;">${escapeHtml(cgTel)}</div>` : ""}
+        <div style="font-size:0.68rem; color:#64748b; margin-top:4px;">
+          Fait le ${escapeHtml(dateStr)}
         </div>
       </div>
     </div>
   `;
 }
-
 
 function triggerPrintHtml(html) {
   const pz = document.getElementById("printZone");
@@ -747,7 +783,7 @@ function openScoutModal(scoutId = null) {
             <option value="paye" ${existing && existing.cotisation_annuelle === "paye" ? "selected" : ""}>Payée</option>
           </select>
         </div>
-        <div class="form-group"><label>Matricule (confirme annuel)</label><input type="text" id="sc_matricule" value="${escapeHtml(existing ? existing.matricule : "")}"></div>
+        <div class="form-group"><label>Matricule (optionnel)</label><input type="text" id="sc_matricule" value="${escapeHtml(existing ? existing.matricule : "")}"></div>
       </div>
       <div class="form-group"><label>Allergies / Infos médicales en camp</label><input type="text" id="sc_allergies" value="${escapeHtml(existing ? existing.allergies : "")}"></div>
       <div class="actions-row">
@@ -762,7 +798,7 @@ async function saveScout(e, id) {
   e.preventDefault();
   const brancheVal = isCU() && currentUser.branche ? currentUser.branche : document.getElementById("sc_branche").value;
   const matricule = document.getElementById("sc_matricule").value.trim();
-  const cotAnn = matricule ? "paye" : document.getElementById("sc_cot_annuelle").value;
+  const cotAnn = document.getElementById("sc_cot_annuelle").value;
 
   const payload = {
     id: id || uid("scout"),
@@ -1389,7 +1425,7 @@ async function deleteMateriel(id) {
   await persistDb("Suppression matériel", id);
 }
 
-/* 8. FINANCES, COTISATIONS, PAIEMENTS ACTIVITÉS/CAMPS, DONS & REÇUS */
+/* 8. FINANCES, COTISATIONS (JEUNES & CHEFS), PAIEMENTS ACTIVITÉS/CAMPS, CONTRE-PASSATION & REÇUS */
 function renderWaveTresorerieBox() {
   const box = document.getElementById("waveTresorerieBox");
   const url = String((db.settings && db.settings.wave_url) || "").trim();
@@ -1407,15 +1443,24 @@ function copyWavePaymentLink() {
   alert("Lien copié !");
 }
 
+function getCotGroupFilter() {
+  return document.getElementById("cotGroupFilter")?.value || "jeunes";
+}
+
 function getAvailableCotisationsOptions() {
   const month = document.getElementById("financeMonthPicker")?.value || new Date().toISOString().slice(0, 7);
+  const group = getCotGroupFilter();
+  const defaultMens = group === "chefs"
+    ? Number(db.settings.cot_mens_chef ?? 2000)
+    : Number(db.settings.cot_mens_j ?? 1000);
+
   const base = [
-    { id: `mens_${month}`, label: `Cotisation mensuelle (${month})`, montant: Number(db.settings.cot_mens_j || 500) }
+    { id: `mens_${month}`, label: `Cotisation mensuelle (${month})`, montant: defaultMens }
   ];
   const custom = (db.cotisationsCustom || []).map((c) => ({
     id: c.id,
     label: c.titre,
-    montant: Number(c.montant || 0)
+    montant: group === "chefs" && c.montantChef !== undefined ? Number(c.montantChef) : Number(c.montant || 0)
   }));
   return [...base, ...custom];
 }
@@ -1425,7 +1470,10 @@ function openCreateCustomCotisationModal() {
   openModal("Créer une cotisation mensuelle ou spéciale", `
     <form onsubmit="saveCustomCotisation(event)">
       <div class="form-group"><label>Titre / Nom de la cotisation *</label><input type="text" id="cc_titre" placeholder="Ex: Cotisation mensuelle Décembre ou Cotisation tenue" required></div>
-      <div class="form-group"><label>Montant (FCFA) *</label><input type="number" id="cc_montant" min="0" value="${Number(db.settings.cot_mens_j || 500)}" required></div>
+      <div class="form-row">
+        <div class="form-group"><label>Montant Jeunes (FCFA) *</label><input type="number" id="cc_montant" min="0" value="${Number(db.settings.cot_mens_j ?? 1000)}" required></div>
+        <div class="form-group"><label>Montant Chefs (FCFA) *</label><input type="number" id="cc_montant_chef" min="0" value="${Number(db.settings.cot_mens_chef ?? 2000)}" required></div>
+      </div>
       <div class="actions-row"><button type="submit" class="btn btn-success">Créer</button><button type="button" class="btn btn-secondary" onclick="closeModal()">Annuler</button></div>
     </form>
   `);
@@ -1436,9 +1484,10 @@ async function saveCustomCotisation(e) {
   if (!canManageFinances()) return;
   const titre = document.getElementById("cc_titre").value.trim();
   const montant = Number(document.getElementById("cc_montant").value || 0);
-  db.cotisationsCustom.push({ id: uid("cot"), titre, montant });
+  const montantChef = Number(document.getElementById("cc_montant_chef").value ?? montant);
+  db.cotisationsCustom.push({ id: uid("cot"), titre, montant, montantChef });
   closeModal();
-  await persistDb("Création cotisation", `${titre} (${formatMoney(montant)})`);
+  await persistDb("Création cotisation", `${titre} (Jeunes: ${formatMoney(montant)} · Chefs: ${formatMoney(montantChef)})`);
 }
 
 function renderCotisationsSuivi() {
@@ -1451,8 +1500,33 @@ function renderCotisationsSuivi() {
 
   const activeCot = opts.find((o) => o.id === sel.value) || opts[0];
   const brFilter = document.getElementById("cotFilterBranche").value;
-  const list = db.scouts.filter((s) => brFilter === "Toutes" || s.branche === brFilter);
+  const group = getCotGroupFilter();
 
+  if (group === "chefs") {
+    const chefsList = db.chefs.filter((c) => brFilter === "Toutes" || c.branche === brFilter);
+    document.getElementById("cotisationsSuiviBody").innerHTML = chefsList.length ? chefsList.map((c) => {
+      const key = `${activeCot.id}__chef_${c.id}`;
+      const cotPaye = Boolean(db.cotisationPayments[key]);
+      return `
+        <tr>
+          <td><strong>${escapeHtml(c.nom)}</strong> <span class="badge badge-purple">Chef</span></td>
+          <td>${escapeHtml(c.branche || "Groupe")}</td>
+          <td><span class="badge badge-gray">N/A (Chef)</span></td>
+          <td>
+            <button type="button" class="btn btn-sm ${cotPaye ? "btn-success" : "btn-secondary"}" onclick="toggleCustomChefCotPayment('${c.id}', '${activeCot.id}')">
+              ${cotPaye ? "✅ Payée" : "❌ Non payée"}
+            </button>
+          </td>
+          <td>
+            <button type="button" class="btn btn-sm btn-accent" onclick="openReceiptForChefCot('${c.id}', '${activeCot.id}')">🧾 Reçu</button>
+          </td>
+        </tr>
+      `;
+    }).join("") : `<tr><td colspan="5" style="text-align:center; color:var(--muted);">Aucun chef trouvé.</td></tr>`;
+    return;
+  }
+
+  const list = db.scouts.filter((s) => brFilter === "Toutes" || s.branche === brFilter);
   document.getElementById("cotisationsSuiviBody").innerHTML = list.length ? list.map((s) => {
     const annPaye = s.cotisation_annuelle === "paye";
     const key = `${activeCot.id}__${s.id}`;
@@ -1490,28 +1564,28 @@ async function confirmAnnuelleByMatricule(scoutId, matVal) {
   const scout = db.scouts.find((s) => s.id === scoutId);
   if (!scout) return;
   const cleanMat = String(matVal || "").trim();
-  const wasUnpaid = scout.cotisation_annuelle !== "paye";
+  const prevMat = String(scout.matricule || "").trim();
   scout.matricule = cleanMat;
-  if (cleanMat) {
-    scout.cotisation_annuelle = "paye";
-    if (wasUnpaid && Number(db.settings.cot_j_total || 0) > 0) {
-      db.finances.unshift({
-        id: uid("fin"),
-        date: new Date().toISOString().slice(0, 10),
-        type: "entree",
-        categorie: "Cotisation annuelle",
-        libelle: `Cotisation annuelle (Mat. ${cleanMat}) — ${scout.nom} ${scout.prenom}`,
-        montant: Number(db.settings.cot_j_total || 2500)
-      });
-    }
+
+  if (!cleanMat && prevMat && scout.cotisation_annuelle === "paye") {
+    scout.cotisation_annuelle = "en_attente";
+    const mntAnn = Number(db.settings.cot_j_total || 2500);
+    const rev = createReversalEntry({
+      categorie: "Cotisation annuelle",
+      montant: mntAnn,
+      originalLibelle: `Cotisation annuelle (Mat. ${prevMat}) — ${scout.nom} ${scout.prenom}`,
+      reason: "Matricule effacé"
+    });
+    if (rev) db.finances.unshift(rev);
   }
-  await persistDb("Matricule / Cotisation annuelle", `${scout.nom} ${scout.prenom} (${cleanMat || "effacé"})`);
+  await persistDb("Mise à jour matricule", `${scout.nom} ${scout.prenom} (${cleanMat || "effacé"})`);
 }
 
 async function toggleAnnuelleWithMatricule(scoutId) {
   if (!canManageFinances()) return;
   const scout = db.scouts.find((s) => s.id === scoutId);
   if (!scout) return;
+  const mntAnn = Number(db.settings.cot_j_total || 2500);
 
   if (scout.cotisation_annuelle !== "paye") {
     const mat = prompt(`Saisir le numéro de matricule de ${scout.nom} ${scout.prenom} pour confirmer le paiement annuel :`, scout.matricule || "");
@@ -1521,18 +1595,28 @@ async function toggleAnnuelleWithMatricule(scoutId) {
     }
     scout.matricule = mat.trim();
     scout.cotisation_annuelle = "paye";
-    db.finances.unshift({
-      id: uid("fin"),
-      date: new Date().toISOString().slice(0, 10),
-      type: "entree",
-      categorie: "Cotisation annuelle",
-      libelle: `Cotisation annuelle (Mat. ${scout.matricule}) — ${scout.nom} ${scout.prenom}`,
-      montant: Number(db.settings.cot_j_total || 2500)
-    });
+    if (mntAnn > 0) {
+      db.finances.unshift({
+        id: uid("fin"),
+        date: new Date().toISOString().slice(0, 10),
+        type: "entree",
+        categorie: "Cotisation annuelle",
+        libelle: `Cotisation annuelle (Mat. ${scout.matricule}) — ${scout.nom} ${scout.prenom}`,
+        montant: mntAnn
+      });
+    }
     await persistDb("Confirmation cotisation annuelle", `${scout.nom} ${scout.prenom} (Mat. ${scout.matricule})`);
   } else {
-    if (!confirm(`Passer la cotisation annuelle de ${scout.nom} ${scout.prenom} en Non payée ?`)) return;
+    if (!confirm(`Passer la cotisation annuelle de ${scout.nom} ${scout.prenom} en Non payée et enregistrer une contre-passation ?`)) return;
+    const prevMat = scout.matricule || "sans matricule";
     scout.cotisation_annuelle = "en_attente";
+    const rev = createReversalEntry({
+      categorie: "Cotisation annuelle",
+      montant: mntAnn,
+      originalLibelle: `Cotisation annuelle (Mat. ${prevMat}) — ${scout.nom} ${scout.prenom}`,
+      reason: "Paiement annulé"
+    });
+    if (rev) db.finances.unshift(rev);
     await persistDb("Annulation cotisation annuelle", `${scout.nom} ${scout.prenom}`);
   }
 }
@@ -1547,24 +1631,91 @@ async function toggleCustomCotPaymentByKey(scoutId, cotId) {
   const key = `${activeCot.id}__${scoutId}`;
   const nextState = !db.cotisationPayments[key];
   db.cotisationPayments[key] = nextState;
+  const libelle = `${activeCot.label} — ${scout.nom} ${scout.prenom}`;
+  const montant = Number(activeCot.montant || 0);
 
-  if (nextState && Number(activeCot.montant || 0) > 0) {
+  if (nextState && montant > 0) {
     db.finances.unshift({
       id: uid("fin"),
       date: new Date().toISOString().slice(0, 10),
       type: "entree",
       categorie: "Cotisation",
-      libelle: `${activeCot.label} — ${scout.nom} ${scout.prenom}`,
-      montant: Number(activeCot.montant)
+      libelle,
+      montant
     });
+  } else if (!nextState && montant > 0) {
+    const rev = createReversalEntry({
+      categorie: "Cotisation",
+      montant,
+      originalLibelle: libelle,
+      reason: "Cotisation annulée"
+    });
+    if (rev) db.finances.unshift(rev);
   }
-  await persistDb(nextState ? "Paiement cotisation" : "Retrait paiement cotisation", `${activeCot.label} — ${scout.nom} ${scout.prenom}`);
+  await persistDb(nextState ? "Paiement cotisation" : "Contre-passation cotisation", libelle);
+}
+
+async function toggleCustomChefCotPayment(chefId, cotId) {
+  if (!canManageFinances()) return;
+  const chef = db.chefs.find((c) => c.id === chefId);
+  const opts = getAvailableCotisationsOptions();
+  const activeCot = opts.find((o) => o.id === cotId) || opts[0];
+  if (!chef || !activeCot) return;
+
+  const key = `${activeCot.id}__chef_${chefId}`;
+  const nextState = !db.cotisationPayments[key];
+  db.cotisationPayments[key] = nextState;
+  const libelle = `${activeCot.label} (Chef) — ${chef.nom}`;
+  const montant = Number(activeCot.montant ?? db.settings.cot_mens_chef ?? 2000);
+
+  if (nextState && montant > 0) {
+    db.finances.unshift({
+      id: uid("fin"),
+      date: new Date().toISOString().slice(0, 10),
+      type: "entree",
+      categorie: "Cotisation Chef",
+      libelle,
+      montant
+    });
+  } else if (!nextState && montant > 0) {
+    const rev = createReversalEntry({
+      categorie: "Cotisation Chef",
+      montant,
+      originalLibelle: libelle,
+      reason: "Cotisation chef annulée"
+    });
+    if (rev) db.finances.unshift(rev);
+  }
+  await persistDb(nextState ? "Paiement cotisation chef" : "Contre-passation cotisation chef", libelle);
 }
 
 function openReceiptForCot(scoutId, cotId) {
   const opts = getAvailableCotisationsOptions();
   const activeCot = opts.find((o) => o.id === cotId) || opts[0];
-  openReceiptForScout(scoutId, activeCot ? activeCot.label : "Cotisation", activeCot ? activeCot.montant : 500);
+  openReceiptForScout(scoutId, activeCot ? activeCot.label : "Cotisation", activeCot ? activeCot.montant : Number(db.settings.cot_mens_j ?? 1000));
+}
+
+function openReceiptForChefCot(chefId, cotId) {
+  const chef = db.chefs.find((c) => c.id === chefId);
+  const opts = getAvailableCotisationsOptions();
+  const activeCot = opts.find((o) => o.id === cotId) || opts[0];
+  const montant = activeCot ? activeCot.montant : Number(db.settings.cot_mens_chef ?? 2000);
+  const motif = activeCot ? activeCot.label : "Cotisation mensuelle chef";
+  const date = new Date().toISOString().slice(0, 10);
+  const nomChef = chef ? chef.nom : "Chef";
+
+  openModal("Reçu de paiement — Chef", `
+    <div class="receipt-box" id="printableReceiptCard">
+      ${getPrintHeaderWithSideLogos("REÇU DE PAIEMENT — GROUPE OBION", `Date : ${date}`)}
+      <p><strong>Membre :</strong> ${escapeHtml(nomChef)} (Chef — ${escapeHtml(chef ? chef.branche : "Groupe")})</p>
+      <p><strong>Motif :</strong> ${escapeHtml(motif)}</p>
+      <p style="margin-top:8px; font-size:1.05rem;"><strong>Montant :</strong> ${formatMoney(montant)}</p>
+      ${getPrintCachetHtml("REÇU TRÉSORERIE VALIDÉ")}
+    </div>
+    <div class="actions-row" style="margin-top:12px;">
+      <button type="button" class="btn btn-sm btn-secondary" onclick="printReceiptCard()">🖨️ Imprimer / PDF</button>
+    </div>
+  `);
 }
 
 /* PAIEMENTS PAR ACTIVITÉ OU CAMP À PRIX FIXÉ */
@@ -1625,18 +1776,28 @@ async function toggleActivityPaymentById(actId, scoutId) {
   const key = `${current.id}__${scoutId}`;
   const nextPaid = !db.activityPayments[key];
   db.activityPayments[key] = nextPaid;
+  const libelle = `${current.title} — ${scout.nom} ${scout.prenom}`;
+  const montant = Number(current.price || 0);
 
-  if (nextPaid && Number(current.price || 0) > 0) {
+  if (nextPaid && montant > 0) {
     db.finances.unshift({
       id: uid("fin"),
       date: new Date().toISOString().slice(0, 10),
       type: "entree",
       categorie: "Activité / Camp",
-      libelle: `${current.title} — ${scout.nom} ${scout.prenom}`,
-      montant: Number(current.price)
+      libelle,
+      montant
     });
+  } else if (!nextPaid && montant > 0) {
+    const rev = createReversalEntry({
+      categorie: "Activité / Camp",
+      montant,
+      originalLibelle: libelle,
+      reason: "Paiement activité/camp annulé"
+    });
+    if (rev) db.finances.unshift(rev);
   }
-  await persistDb(nextPaid ? "Paiement activité/camp" : "Annulation paiement activité/camp", `${current.title} — ${scout.nom} ${scout.prenom}`);
+  await persistDb(nextPaid ? "Paiement activité/camp" : "Contre-passation activité/camp", libelle);
 }
 
 function openReceiptForActivity(scoutId, actId) {
@@ -1831,7 +1992,7 @@ function openReceiptModal(financeId = null) {
         </div>
       </div>
       <div class="form-row">
-        <div class="form-group"><label>Montant (FCFA) *</label><input type="number" id="rc_montant" min="1" value="${f ? Number(f.montant || 0) : Number(db.settings.cot_mens_j || 500)}" required></div>
+        <div class="form-group"><label>Montant (FCFA) *</label><input type="number" id="rc_montant" min="1" value="${f ? Number(f.montant || 0) : Number(db.settings.cot_mens_j ?? 1000)}" required></div>
         <div class="form-group"><label>Date *</label><input type="date" id="rc_date" value="${escapeHtml(f && f.date ? f.date : new Date().toISOString().slice(0, 10))}" required></div>
         <div class="form-group"><label>Précision</label><input type="text" id="rc_detail" value="${escapeHtml(f ? f.libelle : "")}"></div>
       </div>
@@ -1938,7 +2099,7 @@ function applyAnnonceTemplate() {
   const scoutId = document.getElementById("annonceScoutSelect").value;
   const sc = db.scouts.find((x) => x.id === scoutId);
   const jeuneNom = sc ? `${sc.prenom} ${sc.nom}` : "votre enfant";
-  const mensMontant = formatMoney(db.settings.cot_mens_j || 500);
+  const mensMontant = formatMoney(db.settings.cot_mens_j ?? 1000);
 
   const presets = {
     cotisation_mensuelle: `Bonjour chers parents (Groupe OBION), nous vous informons de la mise en place / du suivi de la cotisation mensuelle des jeunes (${mensMontant}). Merci pour votre accompagnement.`,
@@ -2012,11 +2173,15 @@ function renderSettingsInputs() {
   const st = db.settings;
   document.getElementById("cfg_cg_nom").value = st.cg_nom || "";
   document.getElementById("cfg_cg_tel").value = st.cg_tel || "";
+  const paroisseEl = document.getElementById("cfg_paroisse");
+  if (paroisseEl) paroisseEl.value = st.paroisse || "Paroisse St Bernard d'Adiopodoumé";
   document.getElementById("cfg_wave_url").value = st.wave_url || "";
   document.getElementById("cfg_cot_j_total").value = st.cot_j_total ?? 2500;
   document.getElementById("cfg_cot_j_ascci").value = st.cot_j_ascci ?? 2085;
   document.getElementById("cfg_cot_j_groupe").value = st.cot_j_groupe ?? 415;
-  document.getElementById("cfg_cot_mens_j").value = st.cot_mens_j ?? 500;
+  document.getElementById("cfg_cot_mens_j").value = st.cot_mens_j ?? 1000;
+  const mensChefEl = document.getElementById("cfg_cot_mens_chef");
+  if (mensChefEl) mensChefEl.value = st.cot_mens_chef ?? 2000;
   document.getElementById("cfg_pin_cg").value = (st.pins && st.pins.cg) || "1111";
   document.getElementById("cfg_pin_fin").value = (st.pins && st.pins.financier) || "2222";
   document.getElementById("cfg_pin_cu").value = (st.pins && st.pins.cu) || "3333";
@@ -2026,15 +2191,20 @@ function renderSettingsInputs() {
 async function saveSettings(e) {
   e.preventDefault();
   if (!isCG()) return;
+  const paroisseVal = document.getElementById("cfg_paroisse")?.value.trim() || db.settings.paroisse || "Paroisse St Bernard d'Adiopodoumé";
+  const mensChefVal = document.getElementById("cfg_cot_mens_chef")?.value;
+
   db.settings = {
     ...db.settings,
     cg_nom: document.getElementById("cfg_cg_nom").value.trim(),
     cg_tel: document.getElementById("cfg_cg_tel").value.trim(),
+    paroisse: paroisseVal,
     wave_url: document.getElementById("cfg_wave_url").value.trim(),
     cot_j_total: Number(document.getElementById("cfg_cot_j_total").value || 0),
     cot_j_ascci: Number(document.getElementById("cfg_cot_j_ascci").value || 0),
     cot_j_groupe: Number(document.getElementById("cfg_cot_j_groupe").value || 0),
-    cot_mens_j: Number(document.getElementById("cfg_cot_mens_j").value || 0),
+    cot_mens_j: Number(document.getElementById("cfg_cot_mens_j").value ?? 1000),
+    cot_mens_chef: mensChefVal !== undefined ? Number(mensChefVal) : Number(db.settings.cot_mens_chef ?? 2000),
     cachet_actif: document.getElementById("cfg_cachet_actif").value === "true",
     pins: {
       cg: document.getElementById("cfg_pin_cg").value.trim() || "1111",

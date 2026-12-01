@@ -1081,10 +1081,28 @@ async function deletePresence(id) {
 }
 
 /* 4. PROGRAMME ANNUEL & IMPRESSION AVEC LOGOS GAUCHE/DROITE + CACHET */
+function getProgrammeAnnuelItems(cibleFilter = "all") {
+  const activites = getScopedProgramme()
+    .filter((a) => cibleFilter === "all" || a.cible === cibleFilter)
+    .map((a) => ({ ...a, typeItem: "activite" }));
+
+  const camps = getScopedCamps().map((c) => ({
+    id: c.id,
+    typeItem: "camp",
+    titre: c.nom,
+    date: c.dates || "",
+    branche: c.branche || "",
+    tarif: Number(c.frais || 0),
+    notes: c.lieu || "",
+    campType: c.type || "groupe"
+  }));
+
+  return [...activites, ...camps];
+}
+
 function renderProgrammeAnnuel() {
   const cibleFilter = document.getElementById("filterActiviteCible").value;
-  let list = getScopedProgramme();
-  if (cibleFilter !== "all") list = list.filter((a) => a.cible === cibleFilter);
+  const list = getProgrammeAnnuelItems(cibleFilter);
 
   const cibleBadges = {
     cg_only: `<span class="badge badge-purple">CG seul</span>`,
@@ -1093,31 +1111,45 @@ function renderProgrammeAnnuel() {
   };
 
   const tbody = document.getElementById("activitesTableBody");
+
   if (!list.length) {
-    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--muted);">Aucune activité au programme.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--muted);">Aucune activité ni aucun camp au programme.</td></tr>`;
     return;
   }
 
-  tbody.innerHTML = list.map((a) => `
-    <tr>
-      <td>${escapeHtml(a.date || "-")}</td>
-      <td><strong>${escapeHtml(a.titre)}</strong></td>
-      <td>
-        ${cibleBadges[a.cible] || escapeHtml(a.cible)}
-        ${a.branche ? `<span class="badge badge-blue">${escapeHtml(a.branche)}</span>` : ""}
-      </td>
-      <td>${Number(a.tarif || 0) > 0 ? formatMoney(a.tarif) : "Gratuit / Info"}</td>
-      <td>${escapeHtml(a.notes || "-")}</td>
-      <td>
-        ${canManageStructure() ? `
-          <button type="button" class="btn btn-sm btn-secondary" onclick="openActiviteModal('${a.id}')">Modifier</button>
-          <button type="button" class="btn btn-sm btn-danger" onclick="deleteActivite('${a.id}')">Suppr.</button>
-        ` : `<span class="badge badge-gray">Lecture</span>`}
-      </td>
-    </tr>
-  `).join("");
-}
+  tbody.innerHTML = list.map((item) => {
+    const isCamp = item.typeItem === "camp";
 
+    const cibleHtml = isCamp
+      ? `<span class="badge badge-blue">Camp ${escapeHtml(item.campType)}</span>`
+      : `${cibleBadges[item.cible] || escapeHtml(item.cible || "-")}`;
+
+    return `
+      <tr>
+        <td>${escapeHtml(item.date || "-")}</td>
+        <td>
+          <strong>${escapeHtml(item.titre || "-")}</strong>
+          ${isCamp ? `<span class="badge badge-amber">CAMP</span>` : ""}
+        </td>
+        <td>
+          ${cibleHtml}
+          ${item.branche ? `<span class="badge badge-blue">${escapeHtml(item.branche)}</span>` : ""}
+        </td>
+        <td>${Number(item.tarif || 0) > 0 ? formatMoney(item.tarif) : "Gratuit / Info"}</td>
+        <td>${escapeHtml(item.notes || "-")}</td>
+        <td>
+          ${canManageStructure() ? (isCamp ? `
+            <button type="button" class="btn btn-sm btn-secondary" onclick="openCampModal('${item.id}')">Modifier</button>
+            <button type="button" class="btn btn-sm btn-danger" onclick="deleteCamp('${item.id}')">Suppr.</button>
+          ` : `
+            <button type="button" class="btn btn-sm btn-secondary" onclick="openActiviteModal('${item.id}')">Modifier</button>
+            <button type="button" class="btn btn-sm btn-danger" onclick="deleteActivite('${item.id}')">Suppr.</button>
+          `) : `<span class="badge badge-gray">Lecture</span>`}
+        </td>
+      </tr>
+    `;
+  }).join("");
+}
 function openActiviteModal(id = null) {
   if (!canManageStructure()) return;
   const existing = id ? db.activites.find((a) => a.id === id) : null;

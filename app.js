@@ -1493,18 +1493,44 @@ async function saveCustomCotisation(e) {
 function renderCotisationsSuivi() {
   if (!canManageFinances()) return;
   const sel = document.getElementById("cotTypeSelect");
+  const tbody = document.getElementById("cotisationsSuiviBody");
+  if (!sel || !tbody) return;
+
   const prevVal = sel.value;
   const opts = getAvailableCotisationsOptions();
   sel.innerHTML = opts.map((o) => `<option value="${escapeHtml(o.id)}">${escapeHtml(o.label)} (${formatMoney(o.montant)})</option>`).join("");
   if (prevVal && opts.some((o) => o.id === prevVal)) sel.value = prevVal;
 
   const activeCot = opts.find((o) => o.id === sel.value) || opts[0];
-  const brFilter = document.getElementById("cotFilterBranche").value;
+  const brFilter = document.getElementById("cotFilterBranche")?.value || "Toutes";
   const group = getCotGroupFilter();
+
+  let counterEl = document.getElementById("cotPaymentCounter");
+  if (!counterEl && tbody.parentElement) {
+    counterEl = document.createElement("div");
+    counterEl.id = "cotPaymentCounter";
+    counterEl.style.marginBottom = "10px";
+    counterEl.style.fontSize = "0.86rem";
+    counterEl.style.color = "var(--muted)";
+    tbody.parentElement.parentElement.insertBefore(counterEl, tbody.parentElement);
+  }
+
+  if (!activeCot) {
+    if (counterEl) counterEl.textContent = "";
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; color:var(--muted);">Aucune cotisation disponible.</td></tr>`;
+    return;
+  }
 
   if (group === "chefs") {
     const chefsList = db.chefs.filter((c) => brFilter === "Toutes" || c.branche === brFilter);
-    document.getElementById("cotisationsSuiviBody").innerHTML = chefsList.length ? chefsList.map((c) => {
+    const paidCount = chefsList.filter((c) => Boolean(db.cotisationPayments[`${activeCot.id}__chef_${c.id}`])).length;
+    const totalEncaisse = paidCount * Number(activeCot.montant || 0);
+
+    if (counterEl) {
+      counterEl.innerHTML = `Paiements (${escapeHtml(activeCot.label)}) — Chefs : <strong>${paidCount}</strong> / ${chefsList.length} payé(s) · Encaissé : <strong>${formatMoney(totalEncaisse)}</strong>`;
+    }
+
+    tbody.innerHTML = chefsList.length ? chefsList.map((c) => {
       const key = `${activeCot.id}__chef_${c.id}`;
       const cotPaye = Boolean(db.cotisationPayments[key]);
       return `
@@ -1527,7 +1553,14 @@ function renderCotisationsSuivi() {
   }
 
   const list = db.scouts.filter((s) => brFilter === "Toutes" || s.branche === brFilter);
-  document.getElementById("cotisationsSuiviBody").innerHTML = list.length ? list.map((s) => {
+  const paidCount = list.filter((s) => Boolean(db.cotisationPayments[`${activeCot.id}__${s.id}`])).length;
+  const totalEncaisse = paidCount * Number(activeCot.montant || 0);
+
+  if (counterEl) {
+    counterEl.innerHTML = `Paiements (${escapeHtml(activeCot.label)}) — Jeunes : <strong>${paidCount}</strong> / ${list.length} payé(s) · Encaissé : <strong>${formatMoney(totalEncaisse)}</strong>`;
+  }
+
+  tbody.innerHTML = list.length ? list.map((s) => {
     const annPaye = s.cotisation_annuelle === "paye";
     const key = `${activeCot.id}__${s.id}`;
     const cotPaye = Boolean(db.cotisationPayments[key]);
@@ -1558,6 +1591,7 @@ function renderCotisationsSuivi() {
     `;
   }).join("") : `<tr><td colspan="5" style="text-align:center; color:var(--muted);">Aucun jeune.</td></tr>`;
 }
+```[cite: 2, 4]
 
 async function confirmAnnuelleByMatricule(scoutId, matVal) {
   if (!canManageFinances()) return;

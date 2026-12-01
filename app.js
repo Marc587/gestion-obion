@@ -1332,29 +1332,122 @@ function renderPedagogie() {
   const refBox = document.getElementById("pedagoReferentielBox");
 
   const editBtnHtml = canManageStructure()
-    ? `<div style="margin-top:10px;"><button type="button" class="btn btn-sm btn-secondary" onclick="openProgReferentielModal()">✏️ Modifier les étapes de progression</button></div>`
+    ? '<div style="margin-top:10px;"><button type="button" class="btn btn-sm btn-secondary" onclick="openProgReferentielModal()">Modifier les etapes de progression</button></div>'
     : "";
 
   if (br && br !== "Toutes" && db.settings.prog && db.settings.prog[br]) {
-    refBox.innerHTML = `<div><strong>Référentiel ${escapeHtml(br)} :</strong> ${escapeHtml(db.settings.prog[br])}</div>${editBtnHtml}`;
+    refBox.innerHTML = "<div><strong>Referentiel " + escapeHtml(br) + " :</strong> " + escapeHtml(db.settings.prog[br]) + "</div>" + editBtnHtml;
   } else {
-    refBox.innerHTML = `<div>${Object.entries(db.settings.prog || {}).map(([k, v]) => `<div><strong>${escapeHtml(k)} :</strong> ${escapeHtml(v)}</div>`).join("")}</div>${editBtnHtml}`;
+    const allProg = Object.entries(db.settings.prog || {})
+      .map(function(entry) {
+        return "<div><strong>" + escapeHtml(entry[0]) + " :</strong> " + escapeHtml(entry[1]) + "</div>";
+      })
+      .join("");
+    refBox.innerHTML = "<div>" + allProg + "</div>" + editBtnHtml;
   }
 
   let list = getScopedScouts();
   if (br && br !== "Toutes") list = list.filter((s) => s.branche === br);
 
-  document.getElementById("pedagoTableBody").innerHTML = list.length ? list.map((s) => `
-    <tr>
-      <td><strong>${escapeHtml(s.nom)} ${escapeHtml(s.prenom)}</strong></td>
-      <td>${escapeHtml(s.branche)}</td>
-      <td><span class="badge badge-green">${escapeHtml(s.etape_pedago || "Début")}</span></td>
-      <td>${escapeHtml(s.notes_pedago || "-")}</td>
-      <td><button type="button" class="btn btn-sm btn-secondary" onclick="openPedagoModal('${s.id}')">Mettre à jour</button></td>
-    </tr>
-  `).join("") : `<tr><td colspan="5" style="text-align:center; color:var(--muted);">Aucun jeune.</td></tr>`;
+  document.getElementById("pedagoTableBody").innerHTML = list.length
+    ? list.map((s) => `
+      <tr>
+        <td><strong>${escapeHtml(s.nom)} ${escapeHtml(s.prenom)}</strong></td>
+        <td>${escapeHtml(s.branche)}</td>
+        <td><span class="badge badge-green">${escapeHtml(s.etape_pedago || "Debut")}</span></td>
+        <td>${escapeHtml(s.notes_pedago || "-")}</td>
+        <td><button type="button" class="btn btn-sm btn-secondary" onclick="openPedagoModal('${s.id}')">Mettre a jour</button></td>
+      </tr>
+    `).join("")
+    : '<tr><td colspan="5" style="text-align:center; color:var(--muted);">Aucun jeune.</td></tr>';
 }
 
+function openProgReferentielModal() {
+  if (!canManageStructure()) return;
+  const prog = (db.settings && db.settings.prog) || {};
+
+  const fieldsHtml = BRANCHES.map(function(b) {
+    const val = prog[b] || "";
+    return (
+      '<div class="form-group">' +
+      '<label for="prog_' + escapeHtml(b) + '">' + escapeHtml(b) + "</label>" +
+      '<input type="text" id="prog_' + escapeHtml(b) + '" value="' + escapeHtml(val) + '" placeholder="Ex: Etape 1, Etape 2, Etape 3">' +
+      "</div>"
+    );
+  }).join("");
+
+  openModal(
+    "Modifier les etapes de progression par branche",
+    '<form onsubmit="saveProgReferentiel(event)">' +
+      fieldsHtml +
+      '<div class="actions-row">' +
+      '<button type="submit" class="btn btn-success">Enregistrer</button>' +
+      '<button type="button" class="btn btn-secondary" onclick="closeModal()">Annuler</button>' +
+      "</div>" +
+    "</form>"
+  );
+}
+
+async function saveProgReferentiel(e) {
+  e.preventDefault();
+  if (!canManageStructure()) return;
+
+  const nextProg = { ...((db.settings && db.settings.prog) || {}) };
+  BRANCHES.forEach(function(b) {
+    const input = document.getElementById("prog_" + b);
+    if (input) nextProg[b] = input.value.trim();
+  });
+
+  db.settings = {
+    ...db.settings,
+    prog: nextProg
+  };
+
+  closeModal();
+  await persistDb("Mise a jour referentiel progression", "Etapes par branche");
+}
+
+function openPedagoModal(scoutId) {
+  const s = db.scouts.find((x) => x.id === scoutId);
+  if (!s) return;
+
+  const stepsRaw = (db.settings && db.settings.prog && db.settings.prog[s.branche]) || "";
+  const steps = stepsRaw.split(",").map((t) => t.trim()).filter(Boolean);
+
+  const quickSelectHtml = steps.length
+    ? '<div class="form-group">' +
+      "<label>Choisir une etape (" + escapeHtml(s.branche) + ")</label>" +
+      '<select onchange="if(this.value) document.getElementById(\'pd_etape\').value = this.value;">' +
+      '<option value="">-- Selection rapide --</option>' +
+      steps.map(function(st) {
+        const sel = s.etape_pedago === st ? " selected" : "";
+        return '<option value="' + escapeHtml(st) + '"' + sel + ">" + escapeHtml(st) + "</option>";
+      }).join("") +
+      "</select>" +
+      "</div>"
+    : "";
+
+  openModal(
+    "Progression - " + s.nom + " " + s.prenom,
+    '<form onsubmit="savePedago(event, \'' + s.id + "')\">" +
+      quickSelectHtml +
+      '<div class="form-group"><label>Etape</label><input type="text" id="pd_etape" value="' + escapeHtml(s.etape_pedago || "") + '"></div>' +
+      '<div class="form-group"><label>Notes</label><textarea id="pd_notes">' + escapeHtml(s.notes_pedago || "") + "</textarea></div>" +
+      '<div class="actions-row"><button type="submit" class="btn btn-success">Enregistrer</button><button type="button" class="btn btn-secondary" onclick="closeModal()">Annuler</button></div>' +
+    "</form>"
+  );
+}
+
+async function savePedago(e, scoutId) {
+  e.preventDefault();
+  db.scouts = db.scouts.map((s) => s.id === scoutId ? {
+    ...s,
+    etape_pedago: document.getElementById("pd_etape").value.trim(),
+    notes_pedago: document.getElementById("pd_notes").value.trim()
+  } : s);
+  closeModal();
+  await persistDb("Mise a jour pedagogie", scoutId);
+}
 function openProgReferentielModal() {
   if (!canManageStructure()) return;
   const prog = (db.settings && db.settings.prog) || {};

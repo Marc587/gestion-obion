@@ -1330,10 +1330,15 @@ function printAutorisationCamp(campId) {
 function renderPedagogie() {
   const br = document.getElementById("pedagoBrancheSelect").value;
   const refBox = document.getElementById("pedagoReferentielBox");
+
+  const editBtnHtml = canManageStructure()
+    ? `<div style="margin-top:10px;"><button type="button" class="btn btn-sm btn-secondary" onclick="openProgReferentielModal()">✏️ Modifier les étapes de progression</button></div>`
+    : "";
+
   if (br && br !== "Toutes" && db.settings.prog && db.settings.prog[br]) {
-    refBox.innerHTML = `<strong>Référentiel ${escapeHtml(br)} :</strong> ${escapeHtml(db.settings.prog[br])}`;
+    refBox.innerHTML = `<div><strong>Référentiel ${escapeHtml(br)} :</strong> ${escapeHtml(db.settings.prog[br])}</div>${editBtnHtml}`;
   } else {
-    refBox.innerHTML = Object.entries(db.settings.prog || {}).map(([k, v]) => `<div><strong>${escapeHtml(k)} :</strong> ${escapeHtml(v)}</div>`).join("");
+    refBox.innerHTML = `<div>${Object.entries(db.settings.prog || {}).map(([k, v]) => `<div><strong>${escapeHtml(k)} :</strong> ${escapeHtml(v)}</div>`).join("")}</div>${editBtnHtml}`;
   }
 
   let list = getScopedScouts();
@@ -1349,6 +1354,52 @@ function renderPedagogie() {
     </tr>
   `).join("") : `<tr><td colspan="5" style="text-align:center; color:var(--muted);">Aucun jeune.</td></tr>`;
 }
+
+function openProgReferentielModal() {
+  if (!canManageStructure()) return;
+  const prog = (db.settings && db.settings.prog) || {};
+
+  openModal("Modifier les étapes de progression par branche", `
+    <form onsubmit="saveProgReferentiel(event)">
+      ${BRANCHES.map((b) => `
+        <div class="form-group">
+          <label for="prog_${escapeHtml(b)}">${escapeHtml(b)}</label>
+          <input type="text" id="prog_${escapeHtml(b)}" value="${escapeHtml(prog[b] || "")}" placeholder="Ex: Étape 1, Étape 2, Étape 3">
+        </div>
+      `).join("")}
+      <div class="actions-row">
+        <button type="submit" class="btn btn-success">Enregistrer</button>
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Annuler</button>
+      </div>
+    </form>
+  `);
+}
+
+async function saveProgReferentiel(e) {
+  e.preventDefault();
+  if (!canManageStructure()) return;
+
+  const nextProg = { ...((db.settings && db.settings.prog) || {}) };
+  BRANCHES.forEach((b) => {
+    const input = document.getElementById(`prog_${b}`);
+    if (input) nextProg[b] = input.value.trim();
+  });
+
+  db.settings = {
+    ...db.settings,
+    prog: nextProg
+  };
+
+  closeModal();
+  await persistDb("Mise à jour référentiel progression", "Étapes par branche");
+}
+```[cite: 2, 4]
+
+### Ce que cela apporte
+* **Modification directe dans l'application** : le Chef de Groupe peut ajuster les étapes de chaque branche à tout moment, et la modification est sauvegardée localement et synchronisée avec Firestore via `persistDb`[cite: 2, 4].
+* **Sélection rapide de l'étape sur chaque jeune** : dans `openPedagoModal(scoutId)`, vous pouvez aussi proposer un sélecteur basé sur les étapes de la branche du jeune (tout en gardant la saisie libre si besoin) afin de gagner du temps sur le terrain[cite: 2, 4].
+
+Souhaitez-vous que j'ajoute aussi ce sélecteur rapide d'étape dans `openPedagoModal`[cite: 2, 4] ?
 
 function openPedagoModal(scoutId) {
   const s = db.scouts.find((x) => x.id === scoutId);

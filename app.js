@@ -1398,8 +1398,20 @@ async function saveProgReferentiel(e) {
 function openPedagoModal(scoutId) {
   const s = db.scouts.find((x) => x.id === scoutId);
   if (!s) return;
-  openModal(`Progression — ${s.nom} ${s.prenom}`, `
+  const stepsRaw = (db.settings && db.settings.prog && db.settings.prog[s.branche]) || "";
+  const steps = stepsRaw.split(",").map((t) => t.trim()).filter(Boolean);
+
+  openModal(`Progression - ${escapeHtml(s.nom)} ${escapeHtml(s.prenom)}`, `
     <form onsubmit="savePedago(event, '${s.id}')">
+      ${steps.length ? `
+        <div class="form-group">
+          <label>Choisir une étape (${escapeHtml(s.branche)})</label>
+          <select onchange="if(this.value) document.getElementById('pd_etape').value = this.value;">
+            <option value="">-- Sélection rapide --</option>
+            ${steps.map((st) => `<option value="${escapeHtml(st)}" ${s.etape_pedago === st ? "selected" : ""}>${escapeHtml(st)}</option>`).join("")}
+          </select>
+        </div>
+      ` : ""}
       <div class="form-group"><label>Étape</label><input type="text" id="pd_etape" value="${escapeHtml(s.etape_pedago || "")}"></div>
       <div class="form-group"><label>Notes</label><textarea id="pd_notes">${escapeHtml(s.notes_pedago || "")}</textarea></div>
       <div class="actions-row"><button type="submit" class="btn btn-success">Enregistrer</button><button type="button" class="btn btn-secondary" onclick="closeModal()">Annuler</button></div>

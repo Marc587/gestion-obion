@@ -1395,12 +1395,6 @@ async function saveProgReferentiel(e) {
 }
 ```[cite: 2, 4]
 
-### Ce que cela apporte
-* **Modification directe dans l'application** : le Chef de Groupe peut ajuster les étapes de chaque branche à tout moment, et la modification est sauvegardée localement et synchronisée avec Firestore via `persistDb`[cite: 2, 4].
-* **Sélection rapide de l'étape sur chaque jeune** : dans `openPedagoModal(scoutId)`, vous pouvez aussi proposer un sélecteur basé sur les étapes de la branche du jeune (tout en gardant la saisie libre si besoin) afin de gagner du temps sur le terrain[cite: 2, 4].
-
-Souhaitez-vous que j'ajoute aussi ce sélecteur rapide d'étape dans `openPedagoModal`[cite: 2, 4] ?
-
 function openPedagoModal(scoutId) {
   const s = db.scouts.find((x) => x.id === scoutId);
   if (!s) return;

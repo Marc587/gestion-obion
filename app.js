@@ -1224,15 +1224,33 @@ function printProgrammeAnnuel() {
         </tr>
       </thead>
       <tbody>
-        ${list.map((a) => `
-          <tr>
-            <td style="border:1px solid #333; padding:6px;">${escapeHtml(a.date || "-")}</td>
-            <td style="border:1px solid #333; padding:6px;">${escapeHtml(a.titre)}</td>
-            <td style="border:1px solid #333; padding:6px;">${escapeHtml(a.cible)} ${a.branche ? "(" + escapeHtml(a.branche) + ")" : ""}</td>
-            <td style="border:1px solid #333; padding:6px;">${Number(a.tarif || 0) > 0 ? formatMoney(a.tarif) : "-"}</td>
-            <td style="border:1px solid #333; padding:6px;">${escapeHtml(a.notes || "-")}</td>
-          </tr>
-        `).join("")}
+        ${list.map((item) => `
+  <tr>
+    <td style="border:1px solid #333; padding:6px;">
+      ${escapeHtml(item.date || "-")}
+    </td>
+
+    <td style="border:1px solid #333; padding:6px;">
+      ${item.typeItem === "camp"
+        ? '<strong style="color:#d97706;">CAMP</strong> '
+        : ""}
+      ${escapeHtml(item.titre)}
+    </td>
+
+    <td style="border:1px solid #333; padding:6px;">
+      ${escapeHtml(item.cible || item.campType || "-")}
+      ${item.branche ? "(" + escapeHtml(item.branche) + ")" : ""}
+    </td>
+
+    <td style="border:1px solid #333; padding:6px;">
+      ${Number(item.tarif || 0) > 0 ? formatMoney(item.tarif) : "-"}
+    </td>
+
+    <td style="border:1px solid #333; padding:6px;">
+      ${escapeHtml(item.notes || "-")}
+    </td>
+  </tr>
+`).join("")}
       </tbody>
     </table>
     ${getPrintCachetHtml("PROGRAMME ANNUEL OFFICIEL")}

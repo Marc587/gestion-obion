@@ -35,12 +35,14 @@ const defaultData = {
   activites: [],
   presences: [],
   finances: [],
+  budgets: [],
   dons: [],
   materiel: [],
   auditLog: [],
   cotisationsCustom: [],
   cotisationPayments: {},
   activityPayments: {},
+  activityInscriptions: {},
   settings: {
     cg_nom: "Chef de Groupe Obion",
     cg_tel: "",
@@ -70,22 +72,55 @@ const defaultData = {
   }
 };
 
+function normalizeActivityDates(a) {
+  const start = (a.date_debut || a.date || "").trim();
+  const end = (a.date_fin || start || "").trim();
+  return {
+    ...a,
+    date: start,
+    date_debut: start,
+    date_fin: end && start && end < start ? start : end,
+    heure_debut: (a.heure_debut || "").trim(),
+    heure_fin: (a.heure_fin || "").trim(),
+    lieu: (a.lieu || "").trim()
+  };
+}
+
+function normalizeCampDates(c) {
+  const rawDates = String(c.dates || "").trim();
+  const isoMatch = rawDates.match(/(\d{4}-\d{2}-\d{2})(?:\s*(?:au|->|-|\/)\s*(\d{4}-\d{2}-\d{2}))?/);
+  const start = (c.date_debut || (isoMatch ? isoMatch[1] : "")).trim();
+  const end = (c.date_fin || (isoMatch && isoMatch[2] ? isoMatch[2] : start)).trim();
+  return {
+    ...c,
+    date_debut: start,
+    date_fin: end && start && end < start ? start : end,
+    heure_debut: (c.heure_debut || "").trim(),
+    heure_fin: (c.heure_fin || "").trim(),
+    dates: c.dates || (start ? (end && end !== start ? `Du ${start} au ${end}` : start) : ""),
+    lieu: (c.lieu || "").trim(),
+    notes: (c.notes || "").trim()
+  };
+}
+
 function normalizeDb(raw) {
   const base = cloneSafe(defaultData);
   if (!raw || typeof raw !== "object") return base;
   return {
     scouts: Array.isArray(raw.scouts) ? raw.scouts : [],
     chefs: Array.isArray(raw.chefs) ? raw.chefs : [],
-    camps: Array.isArray(raw.camps) ? raw.camps : [],
-    activites: Array.isArray(raw.activites) ? raw.activites : [],
+    camps: Array.isArray(raw.camps) ? raw.camps.map(normalizeCampDates) : [],
+    activites: Array.isArray(raw.activites) ? raw.activites.map(normalizeActivityDates) : [],
     presences: Array.isArray(raw.presences) ? raw.presences : [],
     finances: Array.isArray(raw.finances) ? raw.finances : [],
+    budgets: Array.isArray(raw.budgets) ? raw.budgets : [],
     dons: Array.isArray(raw.dons) ? raw.dons : [],
     materiel: Array.isArray(raw.materiel) ? raw.materiel : [],
     auditLog: Array.isArray(raw.auditLog) ? raw.auditLog : [],
     cotisationsCustom: Array.isArray(raw.cotisationsCustom) ? raw.cotisationsCustom : [],
     cotisationPayments: raw.cotisationPayments && typeof raw.cotisationPayments === "object" ? raw.cotisationPayments : {},
     activityPayments: raw.activityPayments && typeof raw.activityPayments === "object" ? raw.activityPayments : {},
+    activityInscriptions: raw.activityInscriptions && typeof raw.activityInscriptions === "object" ? raw.activityInscriptions : {},
     settings: {
       ...base.settings,
       ...(raw.settings || {}),
@@ -130,6 +165,14 @@ let unsubscribeRealtime = null;
 let quickAppelStates = {};
 let lastReceiptText = "";
 
+let calendarViewMode = "month";
+let calendarCursorDate = new Date().toISOString().slice(0, 10);
+let collapsibleStates = {};
+let tableSortStates = {
+  scouts: { key: "nom", dir: "asc" },
+  finances: { key: "date", dir: "desc" }
+};
+
 function uid(prefix = "id") {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -163,7 +206,7 @@ function setSyncStatus(text, ok = true) {
   el.style.background = ok ? "rgba(22, 163, 74, 0.25)" : "rgba(220, 38, 38, 0.28)";
 }
 
-function createReversalEntry({ date, categorie, montant, originalLibelle, reason }) {
+function createReversalEntry({ date, categorie, montant, originalLibelle, reason, activityId = "" }) {
   const cleanMontant = Math.abs(Number(montant || 0));
   if (cleanMontant <= 0) return null;
   return {
@@ -173,6 +216,7 @@ function createReversalEntry({ date, categorie, montant, originalLibelle, reason
     categorie: `${categorie || "Trésorerie"} (Contre-passation)`,
     libelle: `ANNULATION / CONTRE-PASSATION — ${originalLibelle}${reason ? " (" + reason + ")" : ""}`,
     montant: cleanMontant,
+    activityId,
     isReversal: true
   };
 }
@@ -251,6 +295,193 @@ function startRealtimeSync() {
       setSyncStatus("⚠️ Hors ligne / accès cloud refusé", false);
     }
   );
+}
+
+/* ============================================================================
+   UI ERGONOMIQUE : TABLEAUX REPLIABLES (FERMÉS PAR DÉFAUT) & ADAPTATION MOBILE
+   ============================================================================ */
+function injectSmartUiStyles() {
+  if (document.getElementById("obionSmartUiStyles")) return;
+  const style = document.createElement("style");
+  style.id = "obionSmartUiStyles";
+  style.textContent = `
+    .obion-collapsible-wrap {
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      background: #ffffff;
+      margin-bottom: 14px;
+      overflow: hidden;
+    }
+    .obion-collapsible-header {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 14px;
+      background: #f8fafc;
+      border: none;
+      border-bottom: 1px solid transparent;
+      cursor: pointer;
+      text-align: left;
+      font-weight: 700;
+      font-size: 0.95rem;
+      color: #0f172a;
+    }
+    .obion-collapsible-header.is-open {
+      border-bottom-color: #e2e8f0;
+      background: #f1f5f9;
+    }
+    .obion-collapsible-body {
+      padding: 12px;
+      overflow-x: auto;
+    }
+    .obion-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 10px;
+      padding: 8px 10px;
+      background: #f8fafc;
+      border-radius: 8px;
+      border: 1px solid #e2e8f0;
+    }
+    .obion-toolbar input, .obion-toolbar select {
+      min-height: 36px;
+      font-size: 0.86rem;
+    }
+    .cal-grid-month {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 4px;
+    }
+    .cal-cell {
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      min-height: 76px;
+      padding: 4px;
+      background: #fff;
+      font-size: 0.76rem;
+    }
+    .cal-cell.is-today {
+      border-color: #16a34a;
+      background: #f0fdf4;
+    }
+    .cal-pill {
+      display: block;
+      margin-top: 2px;
+      padding: 2px 5px;
+      border-radius: 4px;
+      font-size: 0.7rem;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      cursor: pointer;
+    }
+    @media (max-width: 720px) {
+      .cal-grid-month {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .obion-responsive-table thead {
+        display: none;
+      }
+      .obion-responsive-table tr {
+        display: block;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        margin-bottom: 10px;
+        padding: 8px;
+        background: #ffffff;
+      }
+      .obion-responsive-table td {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 8px;
+        border: none !important;
+        border-bottom: 1px dashed #e2e8f0 !important;
+        padding: 6px 4px !important;
+        text-align: right;
+      }
+      .obion-responsive-table td:last-child {
+        border-bottom: none !important;
+      }
+      .obion-responsive-table td::before {
+        content: attr(data-label);
+        font-weight: 700;
+        color: #475569;
+        text-align: left;
+        flex: 0 0 38%;
+      }
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+function enhanceCollapsibleTable(tbodyId, titleText, countLabel) {
+  const tbody = document.getElementById(tbodyId);
+  if (!tbody) return;
+  const table = tbody.closest("table");
+  if (!table) return;
+
+  table.classList.add("obion-responsive-table");
+  const headers = Array.from(table.querySelectorAll("thead th")).map((th) => th.textContent.trim());
+  if (headers.length) {
+    tbody.querySelectorAll("tr").forEach((tr) => {
+      const cells = tr.querySelectorAll("td");
+      if (cells.length === headers.length) {
+        cells.forEach((td, i) => {
+          td.setAttribute("data-label", headers[i]);
+        });
+      }
+    });
+  }
+
+  let wrap = document.getElementById(`collapse_wrap_${tbodyId}`);
+  if (!wrap) {
+    const targetToWrap = table.parentElement && table.parentElement.classList.contains("table-responsive")
+      ? table.parentElement
+      : table;
+    wrap = document.createElement("div");
+    wrap.id = `collapse_wrap_${tbodyId}`;
+    wrap.className = "obion-collapsible-wrap";
+    targetToWrap.parentNode.insertBefore(wrap, targetToWrap);
+
+    const headerBtn = document.createElement("button");
+    headerBtn.type = "button";
+    headerBtn.id = `collapse_btn_${tbodyId}`;
+    headerBtn.className = "obion-collapsible-header";
+    headerBtn.onclick = () => toggleCollapsibleSection(tbodyId);
+
+    const bodyDiv = document.createElement("div");
+    bodyDiv.id = `collapse_body_${tbodyId}`;
+    bodyDiv.className = "obion-collapsible-body";
+    bodyDiv.appendChild(targetToWrap);
+
+    wrap.appendChild(headerBtn);
+    wrap.appendChild(bodyDiv);
+  }
+
+  const isOpen = Boolean(collapsibleStates[tbodyId]); // Fermé par défaut
+  const btn = document.getElementById(`collapse_btn_${tbodyId}`);
+  const body = document.getElementById(`collapse_body_${tbodyId}`);
+  if (btn) {
+    btn.classList.toggle("is-open", isOpen);
+    btn.innerHTML = `
+      <span>${isOpen ? "▼" : "▶"} ${escapeHtml(titleText)} — <span style="color:#1b4332;">${escapeHtml(countLabel)}</span></span>
+      <span style="font-size:0.78rem; color:#64748b;">${isOpen ? "Cliquer pour replier" : "Cliquer pour afficher"}</span>
+    `;
+  }
+  if (body) {
+    body.style.display = isOpen ? "block" : "none";
+  }
+}
+
+function toggleCollapsibleSection(tbodyId) {
+  collapsibleStates[tbodyId] = !collapsibleStates[tbodyId];
+  renderAllViews();
 }
 
 /* LOGOS (DISTRICT À GAUCHE, GROUPE À DROITE) & CACHET DROIT */
@@ -334,7 +565,7 @@ function triggerPrintHtml(html) {
   window.print();
 }
 
-/* AUTHENTIFICATION & ACCÈS INDIVIDUEL CU */
+/* AUTHENTIFICATION & ACCÈS INDIVIDUEL CU / CUA / CU ASS. */
 function toggleLoginBranch() {
   const role = document.getElementById("loginRole").value;
   document.getElementById("loginBranchGroup").style.display = role === "cu" ? "block" : "none";
@@ -362,6 +593,7 @@ function handleLogin(e) {
         branche,
         chefId: individualMatch.id,
         chefNom: individualMatch.nom,
+        chefFonction: individualMatch.fonction || "Chef d'Unité",
         loginAt: Date.now()
       };
     } else if (!hasAnyIndividualPin && pin === fallbackPin) {
@@ -370,6 +602,7 @@ function handleLogin(e) {
         branche,
         chefId: null,
         chefNom: `CU ${branche}`,
+        chefFonction: "Chef d'Unité",
         loginAt: Date.now()
       };
     } else {
@@ -453,7 +686,7 @@ function showAppShell() {
     currentUser.role === "cg" ? (db.settings.cg_nom || "Chef de Groupe") : roleLabels[currentUser.role];
 
   document.getElementById("activeRoleBadge").textContent =
-    currentUser.role === "cu" ? "Chef d'Unité (CU)" : roleLabels[currentUser.role];
+    currentUser.role === "cu" ? (currentUser.chefFonction || "Chef d'Unité (CU)") : roleLabels[currentUser.role];
 
   const scopeBadge = document.getElementById("activeScopeBadge");
   if (isCU()) {
@@ -529,6 +762,7 @@ function switchTab(tabName) {
 
 function renderAllViews() {
   if (!currentUser) return;
+  injectSmartUiStyles();
   applyRoleVisibility();
   renderDashboard();
   renderTenueMatriculeSummary();
@@ -630,6 +864,7 @@ function renderTenueMatriculeSummary() {
   const list = getScopedScouts().filter((s) => !s.tenue_complete || !s.matricule || !s.matricule.trim());
   if (!list.length) {
     tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; color:var(--muted);">Tous les jeunes visibles ont une tenue complète et un matricule.</td></tr>`;
+    enhanceCollapsibleTable("tenueMatriculeTableBody", "Suivi Tenue & Matricule", "0 alerte");
     return;
   }
 
@@ -668,18 +903,37 @@ function renderTenueMatriculeSummary() {
       </tr>
     `;
   }).join("");
+
+  enhanceCollapsibleTable("tenueMatriculeTableBody", "Suivi Tenue & Matricule", `${list.length} jeune(s)`);
 }
 
-/* 2. EFFECTIFS & AJOUT DE CHEFS / ACCÈS CU */
+/* 2. EFFECTIFS, FILTRES/TRI & AJOUT DE CHEFS / ACCÈS CU / CUA / CU ASS. */
+function toggleScoutsSort() {
+  tableSortStates.scouts.dir = tableSortStates.scouts.dir === "asc" ? "desc" : "asc";
+  renderEffectifs();
+}
+
 function renderEffectifs() {
   const filterBr = document.getElementById("filterScoutBranche").value;
   const query = (document.getElementById("searchScoutInput").value || "").trim().toLowerCase();
 
-  let list = getScopedScouts();
+  let list = [...getScopedScouts()];
   if (filterBr && filterBr !== "Toutes") list = list.filter((s) => s.branche === filterBr);
+
+  let statusFilter = document.getElementById("scoutStatusFilter")?.value || "all";
+  if (statusFilter === "tenue_ok") list = list.filter((s) => s.tenue_complete);
+  if (statusFilter === "tenue_no") list = list.filter((s) => !s.tenue_complete);
+  if (statusFilter === "ann_ok") list = list.filter((s) => s.cotisation_annuelle === "paye");
+  if (statusFilter === "ann_no") list = list.filter((s) => s.cotisation_annuelle !== "paye");
+
   if (query) {
     list = list.filter((s) => `${s.nom} ${s.prenom} ${s.matricule || ""} ${s.parent_nom || ""}`.toLowerCase().includes(query));
   }
+
+  list.sort((a, b) => {
+    const cmp = `${a.nom} ${a.prenom}`.localeCompare(`${b.nom} ${b.prenom}`, "fr", { sensitivity: "base" });
+    return tableSortStates.scouts.dir === "asc" ? cmp : -cmp;
+  });
 
   const st = computeGenderStats(list);
   document.getElementById("scoutStatsBar").innerHTML = `
@@ -689,7 +943,29 @@ function renderEffectifs() {
     <div class="kpi-box"><div class="kpi-label">Avec matricule</div><div class="kpi-value">${list.filter((x) => x.matricule).length}</div></div>
   `;
 
-  document.getElementById("scoutsTableBody").innerHTML = list.length ? list.map((s) => `
+  const scoutsTbody = document.getElementById("scoutsTableBody");
+  let scoutTools = document.getElementById("scoutsExtraToolbar");
+  if (!scoutTools && scoutsTbody && scoutsTbody.closest("table")) {
+    scoutTools = document.createElement("div");
+    scoutTools.id = "scoutsExtraToolbar";
+    scoutTools.className = "obion-toolbar";
+    scoutTools.innerHTML = `
+      <select id="scoutStatusFilter" onchange="renderEffectifs()" style="width:auto;">
+        <option value="all">Tous statuts (Tenue / Annuelle)</option>
+        <option value="tenue_ok">Tenue complète</option>
+        <option value="tenue_no">Sans tenue</option>
+        <option value="ann_ok">Annuelle payée</option>
+        <option value="ann_no">Annuelle en attente</option>
+      </select>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="toggleScoutsSort()">Tri alphabétique (${tableSortStates.scouts.dir === "asc" ? "A → Z" : "Z → A"})</button>
+      <span id="scoutsFilterCountBadge" class="badge badge-blue"></span>
+    `;
+    scoutsTbody.closest("table").parentNode.insertBefore(scoutTools, scoutsTbody.closest("table"));
+  }
+  const countBadge = document.getElementById("scoutsFilterCountBadge");
+  if (countBadge) countBadge.textContent = `${list.length} résultat(s)`;
+
+  scoutsTbody.innerHTML = list.length ? list.map((s) => `
     <tr>
       <td>
         <strong>${escapeHtml(s.nom)} ${escapeHtml(s.prenom)}</strong><br>
@@ -715,6 +991,8 @@ function renderEffectifs() {
     </tr>
   `).join("") : `<tr><td colspan="7" style="text-align:center; color:var(--muted);">Aucun jeune trouvé.</td></tr>`;
 
+  enhanceCollapsibleTable("scoutsTableBody", "Liste des jeunes", `${list.length} jeune(s)`);
+
   const chefs = getScopedChefs();
   const cSt = computeGenderStats(chefs);
   document.getElementById("chefsStatsBar").innerHTML =
@@ -736,6 +1014,8 @@ function renderEffectifs() {
       </td>
     </tr>
   `).join("") : `<tr><td colspan="7" style="text-align:center; color:var(--muted);">Aucun chef enregistré.</td></tr>`;
+
+  enhanceCollapsibleTable("chefsTableBody", "Maîtrise / Chefs", `${chefs.length} chef(s)`);
 }
 
 function openScoutModal(scoutId = null) {
@@ -833,11 +1113,28 @@ async function deleteScout(id) {
 function openChefModal(chefId = null) {
   if (!canManageStructure()) return;
   const existing = chefId ? db.chefs.find((c) => c.id === chefId) : null;
+  const fonctions = [
+    "Chef d'Unité",
+    "Chef d'Unité Adjoint",
+    "Chef d'Unité Assistant",
+    "Chef de Groupe",
+    "Chef de Groupe Adjoint",
+    "Trésorier / Financier",
+    "Secrétaire"
+  ];
+  const currentFn = existing && existing.fonction ? existing.fonction : "Chef d'Unité";
+
   openModal(existing ? "Modifier un chef / accès CU" : "Ajouter un chef / accès CU", `
     <form onsubmit="saveChef(event, '${existing ? existing.id : ""}')">
       <div class="form-row">
         <div class="form-group"><label>Nom & Prénoms *</label><input type="text" id="ch_nom" value="${escapeHtml(existing ? existing.nom : "")}" required></div>
-        <div class="form-group"><label>Fonction</label><input type="text" id="ch_fonction" value="${escapeHtml(existing ? existing.fonction : "Chef d'Unité")}"></div>
+        <div class="form-group">
+          <label>Fonction</label>
+          <select id="ch_fonction">
+            ${fonctions.map((fn) => `<option value="${escapeHtml(fn)}" ${currentFn === fn ? "selected" : ""}>${escapeHtml(fn)}</option>`).join("")}
+            ${!fonctions.includes(currentFn) ? `<option value="${escapeHtml(currentFn)}" selected>${escapeHtml(currentFn)}</option>` : ""}
+          </select>
+        </div>
       </div>
       <div class="form-row">
         <div class="form-group">
@@ -856,7 +1153,7 @@ function openChefModal(chefId = null) {
         </div>
         <div class="form-group"><label>Téléphone</label><input type="text" id="ch_tel" value="${escapeHtml(existing ? existing.tel : "")}"></div>
       </div>
-      <div class="form-group"><label>Code PIN individuel CU</label><input type="text" id="ch_pin" value="${escapeHtml(existing && existing.pin ? existing.pin : "")}" placeholder="Ex: 4101"></div>
+      <div class="form-group"><label>Code PIN individuel (CU / CUA / Assistant)</label><input type="text" id="ch_pin" value="${escapeHtml(existing && existing.pin ? existing.pin : "")}" placeholder="Ex: 4101"></div>
       <div class="actions-row">
         <button type="submit" class="btn btn-success">Enregistrer</button>
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Annuler</button>
@@ -1037,6 +1334,7 @@ function renderPresencesHistory() {
 
   if (!list.length) {
     tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--muted);">Aucun appel enregistré.</td></tr>`;
+    enhanceCollapsibleTable("presencesHistoryBody", "Historique des appels", "0 appel");
     return;
   }
 
@@ -1055,6 +1353,8 @@ function renderPresencesHistory() {
       </td>
     </tr>
   `).join("");
+
+  enhanceCollapsibleTable("presencesHistoryBody", "Historique des appels", `${list.length} appel(s)`);
 }
 
 function showHistoryAppelMessage(presId) {
@@ -1080,24 +1380,253 @@ async function deletePresence(id) {
   await persistDb("Suppression appel", id);
 }
 
-/* 4. PROGRAMME ANNUEL & IMPRESSION AVEC LOGOS GAUCHE/DROITE + CACHET */
+/* ============================================================================
+   4. CALENDRIER INTELLIGENT, ACTIVITÉS MULTI-JOURS & PROGRAMME ANNUEL
+   ============================================================================ */
+function formatActivityPeriod(item) {
+  const start = item.date_debut || item.date || "";
+  const end = item.date_fin || start;
+  const hStart = item.heure_debut ? ` (${item.heure_debut}${item.heure_fin ? " - " + item.heure_fin : ""})` : "";
+  if (!start) return "-";
+  if (end && end !== start) {
+    return `Du ${start} au ${end}${hStart}`;
+  }
+  return `${start}${hStart}`;
+}
+
+function getActivityChronoStatus(item) {
+  const today = new Date().toISOString().slice(0, 10);
+  const start = item.date_debut || item.date || "";
+  const end = item.date_fin || start;
+  if (!start) return { code: "upcoming", label: "À planifier", badge: "badge-gray" };
+  if (end < today) return { code: "past", label: "Passée", badge: "badge-gray" };
+  if (start <= today && end >= today) return { code: "ongoing", label: "En cours", badge: "badge-green" };
+  return { code: "upcoming", label: "À venir", badge: "badge-blue" };
+}
+
 function getProgrammeAnnuelItems(cibleFilter = "all") {
   const activites = getScopedProgramme()
     .filter((a) => cibleFilter === "all" || a.cible === cibleFilter)
-    .map((a) => ({ ...a, typeItem: "activite" }));
+    .map((a) => {
+      const norm = normalizeActivityDates(a);
+      return {
+        ...norm,
+        typeItem: "activite",
+        lieu: norm.lieu || "",
+        notes: norm.notes || ""
+      };
+    });
 
-  const camps = getScopedCamps().map((c) => ({
-    id: c.id,
-    typeItem: "camp",
-    titre: c.nom,
-    date: c.dates || "",
-    branche: c.branche || "",
-    tarif: Number(c.frais || 0),
-    notes: c.lieu || "",
-    campType: c.type || "groupe"
-  }));
+  const camps = getScopedCamps().map((c) => {
+    const norm = normalizeCampDates(c);
+    return {
+      id: norm.id,
+      typeItem: "camp",
+      titre: norm.nom,
+      date: norm.date_debut || "",
+      date_debut: norm.date_debut || "",
+      date_fin: norm.date_fin || norm.date_debut || "",
+      heure_debut: norm.heure_debut || "",
+      heure_fin: norm.heure_fin || "",
+      branche: norm.branche || "",
+      tarif: Number(norm.frais || 0),
+      lieu: norm.lieu || "",
+      notes: norm.notes || (norm.superviseurs ? `Supervision : ${norm.superviseurs}` : ""),
+      campType: norm.type || "groupe"
+    };
+  });
 
-  return [...activites, ...camps];
+  const combined = [...activites, ...camps];
+  combined.sort((a, b) => {
+    const da = a.date_debut || "9999-12-31";
+    const dbDate = b.date_debut || "9999-12-31";
+    if (da !== dbDate) return da.localeCompare(dbDate);
+    return (a.heure_debut || "").localeCompare(b.heure_debut || "");
+  });
+  return combined;
+}
+
+function setCalendarViewMode(mode) {
+  calendarViewMode = mode;
+  renderProgrammeAnnuel();
+}
+
+function shiftCalendarCursor(delta) {
+  const parts = (calendarCursorDate || new Date().toISOString().slice(0, 10)).split("-").map(Number);
+  const d = new Date(Date.UTC(parts[0], (parts[1] || 1) - 1, parts[2] || 1));
+  if (calendarViewMode === "week") {
+    d.setUTCDate(d.getUTCDate() + delta * 7);
+  } else if (calendarViewMode === "year") {
+    d.setUTCFullYear(d.getUTCFullYear() + delta);
+  } else {
+    d.setUTCMonth(d.getUTCMonth() + delta);
+  }
+  calendarCursorDate = d.toISOString().slice(0, 10);
+  renderProgrammeAnnuel();
+}
+
+function jumpCalendarToDate(val) {
+  if (val) {
+    calendarCursorDate = val;
+    renderProgrammeAnnuel();
+  }
+}
+
+function renderSmartCalendarViews(items) {
+  const tbody = document.getElementById("activitesTableBody");
+  if (!tbody) return;
+  const table = tbody.closest("table");
+  if (!table) return;
+
+  let calBox = document.getElementById("smartCalendarContainer");
+  if (!calBox) {
+    calBox = document.createElement("div");
+    calBox.id = "smartCalendarContainer";
+    calBox.style.marginBottom = "16px";
+    calBox.style.padding = "12px";
+    calBox.style.border = "1px solid #cbd5e1";
+    calBox.style.borderRadius = "10px";
+    calBox.style.background = "#ffffff";
+    const target = document.getElementById("collapse_wrap_activitesTableBody") || table;
+    target.parentNode.insertBefore(calBox, target);
+  }
+
+  const cursor = calendarCursorDate || new Date().toISOString().slice(0, 10);
+  const [yr, mo, dy] = cursor.split("-").map(Number);
+  const monthNames = ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre"];
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+  const navHeader = `
+    <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;">
+      <div class="actions-row">
+        <button type="button" class="btn btn-sm ${calendarViewMode === "month" ? "btn-success" : "btn-secondary"}" onclick="setCalendarViewMode('month')">Vue mensuelle</button>
+        <button type="button" class="btn btn-sm ${calendarViewMode === "week" ? "btn-success" : "btn-secondary"}" onclick="setCalendarViewMode('week')">Vue hebdomadaire</button>
+        <button type="button" class="btn btn-sm ${calendarViewMode === "chrono" ? "btn-success" : "btn-secondary"}" onclick="setCalendarViewMode('chrono')">Vue chronologique</button>
+        <button type="button" class="btn btn-sm ${calendarViewMode === "year" ? "btn-success" : "btn-secondary"}" onclick="setCalendarViewMode('year')">Vue annuelle</button>
+      </div>
+      <div class="actions-row">
+        <button type="button" class="btn btn-sm btn-secondary" onclick="shiftCalendarCursor(-1)">◀ Préc.</button>
+        <input type="date" value="${escapeHtml(cursor)}" onchange="jumpCalendarToDate(this.value)" style="min-height:32px; padding:2px 8px;">
+        <button type="button" class="btn btn-sm btn-secondary" onclick="shiftCalendarCursor(1)">Suiv. ▶</button>
+        <button type="button" class="btn btn-sm btn-secondary" onclick="jumpCalendarToDate('${todayStr}')">Aujourd'hui</button>
+      </div>
+    </div>
+  `;
+
+  let bodyHtml = "";
+
+  if (calendarViewMode === "month") {
+    const firstDay = new Date(Date.UTC(yr, mo - 1, 1));
+    const daysInMonth = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+    const startWeekday = (firstDay.getUTCDay() + 6) % 7; // Lundi = 0
+    const dayLabels = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
+
+    let cells = dayLabels.map((d) => `<div style="font-weight:700; text-align:center; padding:4px; background:#f1f5f9; border-radius:4px; font-size:0.78rem;">${d}</div>`).join("");
+    for (let i = 0; i < startWeekday; i++) {
+      cells += `<div class="cal-cell" style="background:#f8fafc;"></div>`;
+    }
+    for (let day = 1; day <= daysInMonth; day++) {
+      const dateStr = `${yr}-${String(mo).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      const dayItems = items.filter((it) => it.date_debut && it.date_debut <= dateStr && (it.date_fin || it.date_debut) >= dateStr);
+      const pills = dayItems.map((it) => {
+        const bg = it.typeItem === "camp" ? "#fef3c7; color:#92400e;" : "#dcfce7; color:#166534;";
+        const clickFn = canManageStructure()
+          ? (it.typeItem === "camp" ? `openCampModal('${it.id}')` : `openActiviteModal('${it.id}')`)
+          : "";
+        return `<span class="cal-pill" style="background:${bg}" onclick="${clickFn}" title="${escapeHtml(it.titre)} (${escapeHtml(formatActivityPeriod(it))})">${escapeHtml(it.titre)}</span>`;
+      }).join("");
+      cells += `
+        <div class="cal-cell ${dateStr === todayStr ? "is-today" : ""}">
+          <div style="font-weight:700; color:#334155;">${day}</div>
+          ${pills}
+        </div>
+      `;
+    }
+    bodyHtml = `
+      <div style="font-weight:800; color:#1b4332; margin-bottom:8px;">📅 ${monthNames[mo - 1]} ${yr}</div>
+      <div class="cal-grid-month">${cells}</div>
+    `;
+  } else if (calendarViewMode === "week") {
+    const base = new Date(Date.UTC(yr, mo - 1, dy));
+    const offset = (base.getUTCDay() + 6) % 7;
+    base.setUTCDate(base.getUTCDate() - offset);
+    const weekCols = [];
+    for (let i = 0; i < 7; i++) {
+      const cur = new Date(base.getTime());
+      cur.setUTCDate(base.getUTCDate() + i);
+      const dStr = cur.toISOString().slice(0, 10);
+      const dayItems = items.filter((it) => it.date_debut && it.date_debut <= dStr && (it.date_fin || it.date_debut) >= dStr);
+      weekCols.push(`
+        <div class="cal-cell ${dStr === todayStr ? "is-today" : ""}" style="min-height:110px;">
+          <div style="font-weight:700; border-bottom:1px solid #e2e8f0; padding-bottom:3px; margin-bottom:4px;">${dStr}</div>
+          ${dayItems.length ? dayItems.map((it) => `
+            <div style="padding:4px; margin-bottom:4px; border-radius:5px; background:${it.typeItem === "camp" ? "#fef3c7" : "#e0f2fe"}; font-size:0.75rem;">
+              <strong>${escapeHtml(it.titre)}</strong><br>
+              <span>${escapeHtml(it.lieu || "Lieu non précisé")}</span>
+            </div>
+          `).join("") : `<span style="color:#94a3b8;">Aucune activité</span>`}
+        </div>
+      `);
+    }
+    bodyHtml = `
+      <div style="font-weight:800; color:#1b4332; margin-bottom:8px;">📆 Semaine du ${base.toISOString().slice(0, 10)}</div>
+      <div class="cal-grid-month">${weekCols.join("")}</div>
+    `;
+  } else if (calendarViewMode === "year") {
+    const monthCards = monthNames.map((mName, idx) => {
+      const mPrefix = `${yr}-${String(idx + 1).padStart(2, "0")}`;
+      const mStart = `${mPrefix}-01`;
+      const mEnd = `${mPrefix}-31`;
+      const mItems = items.filter((it) => it.date_debut && it.date_debut <= mEnd && (it.date_fin || it.date_debut) >= mStart);
+      return `
+        <div style="border:1px solid #e2e8f0; border-radius:8px; padding:8px; background:#f8fafc;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <strong style="color:#1b4332;">${mName} ${yr}</strong>
+            <span class="badge badge-blue">${mItems.length}</span>
+          </div>
+          ${mItems.length ? mItems.map((it) => `
+            <div style="font-size:0.78rem; padding:3px 0; border-bottom:1px dashed #cbd5e1;">
+              <strong>${escapeHtml(it.titre)}</strong> · <small>${escapeHtml(formatActivityPeriod(it))}</small>
+            </div>
+          `).join("") : `<div style="font-size:0.76rem; color:#94a3b8;">Rien de planifié</div>`}
+        </div>
+      `;
+    }).join("");
+    bodyHtml = `
+      <div style="font-weight:800; color:#1b4332; margin-bottom:8px;">🗓️ Vue annuelle ${yr}</div>
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:8px;">${monthCards}</div>
+    `;
+  } else {
+    const groups = { ongoing: [], upcoming: [], past: [] };
+    items.forEach((it) => {
+      const st = getActivityChronoStatus(it);
+      groups[st.code].push(it);
+    });
+    const renderChronoBlock = (label, list, badgeClass) => `
+      <div style="margin-bottom:10px;">
+        <div style="font-weight:700; margin-bottom:4px;"><span class="badge ${badgeClass}">${label} (${list.length})</span></div>
+        ${list.length ? list.map((it) => `
+          <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; padding:6px 8px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:4px; gap:8px;">
+            <div>
+              <strong>${escapeHtml(it.titre)}</strong>
+              <span class="badge badge-gray" style="margin-left:6px;">${escapeHtml(formatActivityPeriod(it))}</span>
+              ${it.lieu ? `<span style="font-size:0.8rem; color:#475569; margin-left:6px;">📍 ${escapeHtml(it.lieu)}</span>` : ""}
+            </div>
+            ${canManageStructure() ? `
+              <button type="button" class="btn btn-sm btn-secondary" onclick="${it.typeItem === "camp" ? `openCampModal('${it.id}')` : `openActiviteModal('${it.id}')`}">Reprogrammer</button>
+            ` : ""}
+          </div>
+        `).join("") : `<div style="font-size:0.8rem; color:#94a3b8;">Aucun élément.</div>`}
+      </div>
+    `;
+    bodyHtml = `
+      ${renderChronoBlock("En cours", groups.ongoing, "badge-green")}
+      ${renderChronoBlock("À venir", groups.upcoming, "badge-blue")}
+      ${renderChronoBlock("Passées", groups.past, "badge-gray")}
+    `;
+  }
+
+  calBox.innerHTML = navHeader + bodyHtml;
 }
 
 function renderProgrammeAnnuel() {
@@ -1111,26 +1640,47 @@ function renderProgrammeAnnuel() {
   };
 
   const tbody = document.getElementById("activitesTableBody");
+  const table = tbody ? tbody.closest("table") : null;
+  if (table) {
+    const theadRow = table.querySelector("thead tr");
+    if (theadRow) {
+      theadRow.innerHTML = `
+        <th>Période / Dates</th>
+        <th>Nom / Intitulé</th>
+        <th>Lieu</th>
+        <th>Cible / Branche</th>
+        <th>Tarif</th>
+        <th>Notes / Observations</th>
+        <th>Actions</th>
+      `;
+    }
+  }
 
   if (!list.length) {
-    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--muted);">Aucune activité ni aucun camp au programme.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:var(--muted);">Aucune activité ni aucun camp au programme.</td></tr>`;
+    enhanceCollapsibleTable("activitesTableBody", "Liste des activités & camps", "0 élément");
+    renderSmartCalendarViews(list);
     return;
   }
 
   tbody.innerHTML = list.map((item) => {
     const isCamp = item.typeItem === "camp";
-
+    const status = getActivityChronoStatus(item);
     const cibleHtml = isCamp
       ? `<span class="badge badge-blue">Camp ${escapeHtml(item.campType)}</span>`
       : `${cibleBadges[item.cible] || escapeHtml(item.cible || "-")}`;
 
     return `
       <tr>
-        <td>${escapeHtml(item.date || "-")}</td>
+        <td>
+          <strong>${escapeHtml(formatActivityPeriod(item))}</strong><br>
+          <span class="badge ${status.badge}">${escapeHtml(status.label)}</span>
+        </td>
         <td>
           <strong>${escapeHtml(item.titre || "-")}</strong>
           ${isCamp ? `<span class="badge badge-amber">CAMP</span>` : ""}
         </td>
+        <td>${escapeHtml(item.lieu || "-")}</td>
         <td>
           ${cibleHtml}
           ${item.branche ? `<span class="badge badge-blue">${escapeHtml(item.branche)}</span>` : ""}
@@ -1139,25 +1689,90 @@ function renderProgrammeAnnuel() {
         <td>${escapeHtml(item.notes || "-")}</td>
         <td>
           ${canManageStructure() ? (isCamp ? `
-            <button type="button" class="btn btn-sm btn-secondary" onclick="openCampModal('${item.id}')">Modifier</button>
-            <button type="button" class="btn btn-sm btn-danger" onclick="deleteCamp('${item.id}')">Suppr.</button>
+            <div class="actions-row">
+              <button type="button" class="btn btn-sm btn-secondary" onclick="openCampModal('${item.id}')">Modifier</button>
+              <button type="button" class="btn btn-sm btn-danger" onclick="deleteCamp('${item.id}')">Suppr.</button>
+            </div>
           ` : `
-            <button type="button" class="btn btn-sm btn-secondary" onclick="openActiviteModal('${item.id}')">Modifier</button>
-            <button type="button" class="btn btn-sm btn-danger" onclick="deleteActivite('${item.id}')">Suppr.</button>
+            <div class="actions-row">
+              <button type="button" class="btn btn-sm btn-secondary" onclick="openActiviteModal('${item.id}')">Modifier</button>
+              <button type="button" class="btn btn-sm btn-danger" onclick="deleteActivite('${item.id}')">Suppr.</button>
+            </div>
           `) : `<span class="badge badge-gray">Lecture</span>`}
         </td>
       </tr>
     `;
   }).join("");
+
+  enhanceCollapsibleTable("activitesTableBody", "Liste des activités & camps", `${list.length} activité(s)`);
+  renderSmartCalendarViews(list);
 }
+
+function toggleActiviteDurationMode() {
+  const mode = document.getElementById("act_duration_mode")?.value || "single";
+  const startVal = document.getElementById("act_date_debut")?.value || "";
+  const endInput = document.getElementById("act_date_fin");
+  const endWrap = document.getElementById("act_date_fin_wrap");
+  if (!endInput || !endWrap) return;
+  if (mode === "single") {
+    endInput.value = startVal;
+    endWrap.style.opacity = "0.7";
+  } else {
+    endWrap.style.opacity = "1";
+    if (!endInput.value || endInput.value < startVal) {
+      endInput.value = startVal;
+    }
+  }
+}
+
+function syncActiviteEndMin() {
+  const startVal = document.getElementById("act_date_debut")?.value || "";
+  const endInput = document.getElementById("act_date_fin");
+  const mode = document.getElementById("act_duration_mode")?.value || "single";
+  if (!endInput) return;
+  endInput.min = startVal;
+  if (mode === "single" || !endInput.value || endInput.value < startVal) {
+    endInput.value = startVal;
+  }
+}
+
 function openActiviteModal(id = null) {
   if (!canManageStructure()) return;
-  const existing = id ? db.activites.find((a) => a.id === id) : null;
-  openModal(existing ? "Modifier l'activité du programme" : "Ajouter au programme annuel", `
+  const rawExisting = id ? db.activites.find((a) => a.id === id) : null;
+  const existing = rawExisting ? normalizeActivityDates(rawExisting) : null;
+  const defaultStart = existing ? existing.date_debut : new Date().toISOString().slice(0, 10);
+  const defaultEnd = existing ? existing.date_fin : defaultStart;
+  const isMulti = existing && existing.date_fin && existing.date_fin > existing.date_debut;
+
+  openModal(existing ? "Modifier / Reprogrammer l'activité" : "Ajouter une activité au calendrier", `
     <form onsubmit="saveActivite(event, '${existing ? existing.id : ""}')">
-      <div class="form-group"><label>Titre de l'activité *</label><input type="text" id="act_titre" value="${escapeHtml(existing ? existing.titre : "")}" required></div>
       <div class="form-row">
-        <div class="form-group"><label>Date</label><input type="date" id="act_date" value="${escapeHtml(existing ? existing.date : new Date().toISOString().slice(0, 10))}"></div>
+        <div class="form-group"><label>Nom / Intitulé de l'activité *</label><input type="text" id="act_titre" value="${escapeHtml(existing ? existing.titre : "")}" required></div>
+        <div class="form-group"><label>Lieu</label><input type="text" id="act_lieu" value="${escapeHtml(existing ? existing.lieu : "")}" placeholder="Ex: Paroisse St Bernard, Base d'Adiopodoumé..."></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>Durée</label>
+          <select id="act_duration_mode" onchange="toggleActiviteDurationMode()">
+            <option value="single" ${!isMulti ? "selected" : ""}>Activité d'une journée</option>
+            <option value="multi" ${isMulti ? "selected" : ""}>Activité sur plusieurs jours</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Date de début *</label>
+          <input type="date" id="act_date_debut" value="${escapeHtml(defaultStart)}" onchange="syncActiviteEndMin()" required>
+        </div>
+        <div class="form-group" id="act_date_fin_wrap">
+          <label>Date de fin *</label>
+          <input type="date" id="act_date_fin" value="${escapeHtml(defaultEnd)}" min="${escapeHtml(defaultStart)}" required>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label>Heure de début (facultatif)</label><input type="time" id="act_heure_debut" value="${escapeHtml(existing ? existing.heure_debut : "")}"></div>
+        <div class="form-group"><label>Heure de fin (facultatif)</label><input type="time" id="act_heure_fin" value="${escapeHtml(existing ? existing.heure_fin : "")}"></div>
+        <div class="form-group"><label>Tarif / Participation due par jeune (FCFA)</label><input type="number" id="act_tarif" min="0" value="${existing ? Number(existing.tarif || 0) : 0}"></div>
+      </div>
+      <div class="form-row">
         <div class="form-group">
           <label>Cible</label>
           <select id="act_cible">
@@ -1173,33 +1788,61 @@ function openActiviteModal(id = null) {
             ${BRANCHES.map((b) => `<option value="${b}" ${existing && existing.branche === b ? "selected" : ""}>${b}</option>`).join("")}
           </select>
         </div>
-        <div class="form-group"><label>Tarif / Prix fixé (FCFA)</label><input type="number" id="act_tarif" min="0" value="${existing ? Number(existing.tarif || 0) : 0}"></div>
       </div>
-      <div class="form-group"><label>Lieu / Notes</label><textarea id="act_notes">${escapeHtml(existing ? existing.notes : "")}</textarea></div>
+      <div class="form-group"><label>Notes / Observations</label><textarea id="act_notes">${escapeHtml(existing ? existing.notes : "")}</textarea></div>
       <div class="actions-row">
         <button type="submit" class="btn btn-success">Enregistrer</button>
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Annuler</button>
       </div>
     </form>
   `);
+  toggleActiviteDurationMode();
 }
 
 async function saveActivite(e, id) {
   e.preventDefault();
   if (!canManageStructure()) return;
-  const payload = {
+  const titre = document.getElementById("act_titre").value.trim();
+  const dateDebut = document.getElementById("act_date_debut").value;
+  const mode = document.getElementById("act_duration_mode").value;
+  let dateFin = mode === "single" ? dateDebut : (document.getElementById("act_date_fin").value || dateDebut);
+
+  if (dateFin < dateDebut) {
+    alert("La date de fin ne peut pas être antérieure à la date de début.");
+    return;
+  }
+
+  const duplicate = db.activites.find((a) =>
+    a.id !== id &&
+    String(a.titre || "").trim().toLowerCase() === titre.toLowerCase() &&
+    (a.date_debut || a.date) === dateDebut
+  );
+  if (duplicate && !confirm("Une activité portant le même nom existe déjà à cette date. Confirmer quand même ?")) {
+    return;
+  }
+
+  const prev = id ? db.activites.find((a) => a.id === id) : null;
+  const payload = normalizeActivityDates({
+    ...(prev || {}),
     id: id || uid("act"),
-    titre: document.getElementById("act_titre").value.trim(),
-    date: document.getElementById("act_date").value,
+    titre,
+    lieu: document.getElementById("act_lieu").value.trim(),
+    date: dateDebut,
+    date_debut: dateDebut,
+    date_fin: dateFin,
+    heure_debut: document.getElementById("act_heure_debut").value,
+    heure_fin: document.getElementById("act_heure_fin").value,
     cible: document.getElementById("act_cible").value,
     branche: document.getElementById("act_branche").value,
     tarif: Number(document.getElementById("act_tarif").value || 0),
     notes: document.getElementById("act_notes").value.trim()
-  };
+  });
+
   if (id) db.activites = db.activites.map((a) => (a.id === id ? payload : a));
   else db.activites.unshift(payload);
+
   closeModal();
-  await persistDb(id ? "Modification programme annuel" : "Ajout programme annuel", payload.titre);
+  await persistDb(id ? "Reprogrammation / Modification activité" : "Ajout activité", `${payload.titre} (${formatActivityPeriod(payload)})`);
 }
 
 async function deleteActivite(id) {
@@ -1216,8 +1859,9 @@ function printProgrammeAnnuel() {
     <table style="width:100%; border-collapse:collapse;">
       <thead>
         <tr>
-          <th style="border:1px solid #333; padding:6px;">Date</th>
-          <th style="border:1px solid #333; padding:6px;">Activité</th>
+          <th style="border:1px solid #333; padding:6px;">Période</th>
+          <th style="border:1px solid #333; padding:6px;">Nom / Intitulé</th>
+          <th style="border:1px solid #333; padding:6px;">Lieu</th>
           <th style="border:1px solid #333; padding:6px;">Cible / Branche</th>
           <th style="border:1px solid #333; padding:6px;">Tarif</th>
           <th style="border:1px solid #333; padding:6px;">Notes</th>
@@ -1225,47 +1869,53 @@ function printProgrammeAnnuel() {
       </thead>
       <tbody>
         ${list.map((item) => `
-  <tr>
-    <td style="border:1px solid #333; padding:6px;">
-      ${escapeHtml(item.date || "-")}
-    </td>
-
-    <td style="border:1px solid #333; padding:6px;">
-      ${item.typeItem === "camp"
-        ? '<strong style="color:#d97706;">CAMP</strong> '
-        : ""}
-      ${escapeHtml(item.titre)}
-    </td>
-
-    <td style="border:1px solid #333; padding:6px;">
-      ${escapeHtml(item.cible || item.campType || "-")}
-      ${item.branche ? "(" + escapeHtml(item.branche) + ")" : ""}
-    </td>
-
-    <td style="border:1px solid #333; padding:6px;">
-      ${Number(item.tarif || 0) > 0 ? formatMoney(item.tarif) : "-"}
-    </td>
-
-    <td style="border:1px solid #333; padding:6px;">
-      ${escapeHtml(item.notes || "-")}
-    </td>
-  </tr>
-`).join("")}
+          <tr>
+            <td style="border:1px solid #333; padding:6px;">${escapeHtml(formatActivityPeriod(item))}</td>
+            <td style="border:1px solid #333; padding:6px;">
+              ${item.typeItem === "camp" ? '<strong style="color:#d97706;">CAMP</strong> ' : ""}
+              ${escapeHtml(item.titre)}
+            </td>
+            <td style="border:1px solid #333; padding:6px;">${escapeHtml(item.lieu || "-")}</td>
+            <td style="border:1px solid #333; padding:6px;">
+              ${escapeHtml(item.cible || item.campType || "-")}
+              ${item.branche ? "(" + escapeHtml(item.branche) + ")" : ""}
+            </td>
+            <td style="border:1px solid #333; padding:6px;">${Number(item.tarif || 0) > 0 ? formatMoney(item.tarif) : "-"}</td>
+            <td style="border:1px solid #333; padding:6px;">${escapeHtml(item.notes || "-")}</td>
+          </tr>
+        `).join("")}
       </tbody>
     </table>
     ${getPrintCachetHtml("PROGRAMME ANNUEL OFFICIEL")}
   `);
 }
 
-/* 5. CAMPS & AUTORISATION PARENTALE AVEC LOGOS GAUCHE/DROITE + CACHET */
+/* 5. CAMPS (DATES DÉBUT/FIN, COLONNES SÉPARÉES NOM/LIEU/NOTES) & AUTORISATION PARENTALE */
 function renderCamps() {
   const scope = document.getElementById("filterCampScope").value;
-  let list = getScopedCamps();
+  let list = getScopedCamps().map(normalizeCampDates);
   if (scope !== "all") list = list.filter((c) => c.type === scope);
 
   const tbody = document.getElementById("campsTableBody");
+  const table = tbody ? tbody.closest("table") : null;
+  if (table) {
+    const theadRow = table.querySelector("thead tr");
+    if (theadRow) {
+      theadRow.innerHTML = `
+        <th>Nom du camp</th>
+        <th>Type / Branche</th>
+        <th>Dates / Période</th>
+        <th>Lieu</th>
+        <th>Supervision & Notes</th>
+        <th>Frais</th>
+        <th>Actions</th>
+      `;
+    }
+  }
+
   if (!list.length) {
-    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--muted);">Aucun camp visible.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:var(--muted);">Aucun camp visible.</td></tr>`;
+    enhanceCollapsibleTable("campsTableBody", "Camps planifiés", "0 camp");
     return;
   }
 
@@ -1276,8 +1926,12 @@ function renderCamps() {
         <span class="badge badge-blue">${escapeHtml(c.type)}</span>
         ${c.branche ? `<span class="badge badge-gray">${escapeHtml(c.branche)}</span>` : ""}
       </td>
-      <td>${escapeHtml(c.dates || "-")}<br><small>${escapeHtml(c.lieu || "")}</small></td>
-      <td>${escapeHtml(c.superviseurs || "Chefs superviseurs")}</td>
+      <td>${escapeHtml(formatActivityPeriod(c))}</td>
+      <td>${escapeHtml(c.lieu || "-")}</td>
+      <td>
+        <div>${escapeHtml(c.superviseurs || "Chefs superviseurs")}</div>
+        ${c.notes ? `<small style="color:var(--muted);">${escapeHtml(c.notes)}</small>` : ""}
+      </td>
       <td>${formatMoney(c.frais || 0)}</td>
       <td>
         <div class="actions-row">
@@ -1290,14 +1944,33 @@ function renderCamps() {
       </td>
     </tr>
   `).join("");
+
+  enhanceCollapsibleTable("campsTableBody", "Camps planifiés", `${list.length} camp(s)`);
+}
+
+function syncCampEndMin() {
+  const startVal = document.getElementById("cp_date_debut")?.value || "";
+  const endInput = document.getElementById("cp_date_fin");
+  if (!endInput) return;
+  endInput.min = startVal;
+  if (!endInput.value || endInput.value < startVal) {
+    endInput.value = startVal;
+  }
 }
 
 function openCampModal(id = null) {
   if (!canManageStructure()) return;
-  const existing = id ? db.camps.find((c) => c.id === id) : null;
-  openModal(existing ? "Modifier le camp" : "Nouveau camp", `
+  const rawExisting = id ? db.camps.find((c) => c.id === id) : null;
+  const existing = rawExisting ? normalizeCampDates(rawExisting) : null;
+  const defaultStart = existing && existing.date_debut ? existing.date_debut : new Date().toISOString().slice(0, 10);
+  const defaultEnd = existing && existing.date_fin ? existing.date_fin : defaultStart;
+
+  openModal(existing ? "Modifier / Reprogrammer le camp" : "Nouveau camp", `
     <form onsubmit="saveCamp(event, '${existing ? existing.id : ""}')">
-      <div class="form-group"><label>Nom du camp *</label><input type="text" id="cp_nom" value="${escapeHtml(existing ? existing.nom : "")}" required></div>
+      <div class="form-row">
+        <div class="form-group"><label>Nom / Intitulé du camp *</label><input type="text" id="cp_nom" value="${escapeHtml(existing ? existing.nom : "")}" required></div>
+        <div class="form-group"><label>Lieu *</label><input type="text" id="cp_lieu" value="${escapeHtml(existing ? existing.lieu : "")}" placeholder="Ex: Bingerville, Grand-Bassam..."></div>
+      </div>
       <div class="form-row">
         <div class="form-group">
           <label>Type</label>
@@ -1316,10 +1989,15 @@ function openCampModal(id = null) {
         <div class="form-group"><label>Frais / Prix fixé (FCFA)</label><input type="number" id="cp_frais" min="0" value="${existing ? Number(existing.frais || 0) : 0}"></div>
       </div>
       <div class="form-row">
-        <div class="form-group"><label>Dates</label><input type="text" id="cp_dates" value="${escapeHtml(existing ? existing.dates : "")}"></div>
-        <div class="form-group"><label>Lieu</label><input type="text" id="cp_lieu" value="${escapeHtml(existing ? existing.lieu : "")}"></div>
+        <div class="form-group"><label>Date de début *</label><input type="date" id="cp_date_debut" value="${escapeHtml(defaultStart)}" onchange="syncCampEndMin()" required></div>
+        <div class="form-group"><label>Date de fin *</label><input type="date" id="cp_date_fin" value="${escapeHtml(defaultEnd)}" min="${escapeHtml(defaultStart)}" required></div>
       </div>
-      <div class="form-group"><label>Chefs superviseurs</label><input type="text" id="cp_superviseurs" value="${escapeHtml(existing ? existing.superviseurs : "")}"></div>
+      <div class="form-row">
+        <div class="form-group"><label>Heure de départ (facultatif)</label><input type="time" id="cp_heure_debut" value="${escapeHtml(existing ? existing.heure_debut : "")}"></div>
+        <div class="form-group"><label>Heure de retour (facultatif)</label><input type="time" id="cp_heure_fin" value="${escapeHtml(existing ? existing.heure_fin : "")}"></div>
+        <div class="form-group"><label>Chefs superviseurs</label><input type="text" id="cp_superviseurs" value="${escapeHtml(existing ? existing.superviseurs : "")}"></div>
+      </div>
+      <div class="form-group"><label>Notes / Observations</label><textarea id="cp_notes">${escapeHtml(existing ? existing.notes : "")}</textarea></div>
       <div class="actions-row">
         <button type="submit" class="btn btn-success">Enregistrer</button>
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Annuler</button>
@@ -1338,20 +2016,38 @@ async function saveCamp(e, id) {
   e.preventDefault();
   if (!canManageStructure()) return;
   const type = document.getElementById("cp_type").value;
-  const payload = {
+  const dateDebut = document.getElementById("cp_date_debut").value;
+  const dateFin = document.getElementById("cp_date_fin").value || dateDebut;
+
+  if (dateFin < dateDebut) {
+    alert("La date de fin du camp ne peut pas être antérieure à la date de début.");
+    return;
+  }
+
+  const prev = id ? db.camps.find((c) => c.id === id) : null;
+  const datesLabel = dateFin !== dateDebut ? `Du ${dateDebut} au ${dateFin}` : dateDebut;
+  const payload = normalizeCampDates({
+    ...(prev || {}),
     id: id || uid("camp"),
     nom: document.getElementById("cp_nom").value.trim(),
     type,
     branche: type === "branche" ? document.getElementById("cp_branche").value : "",
     frais: Number(document.getElementById("cp_frais").value || 0),
-    dates: document.getElementById("cp_dates").value.trim(),
+    date_debut: dateDebut,
+    date_fin: dateFin,
+    heure_debut: document.getElementById("cp_heure_debut").value,
+    heure_fin: document.getElementById("cp_heure_fin").value,
+    dates: datesLabel,
     lieu: document.getElementById("cp_lieu").value.trim(),
-    superviseurs: document.getElementById("cp_superviseurs").value.trim()
-  };
+    superviseurs: document.getElementById("cp_superviseurs").value.trim(),
+    notes: document.getElementById("cp_notes").value.trim()
+  });
+
   if (id) db.camps = db.camps.map((c) => (c.id === id ? payload : c));
   else db.camps.unshift(payload);
+
   closeModal();
-  await persistDb(id ? "Modification camp" : "Création camp", payload.nom);
+  await persistDb(id ? "Reprogrammation / Modification camp" : "Création camp", `${payload.nom} (${datesLabel})`);
 }
 
 async function deleteCamp(id) {
@@ -1361,161 +2057,78 @@ async function deleteCamp(id) {
 }
 
 function printAutorisationCamp(campId) {
-  const camp = db.camps.find((c) => c.id === campId);
-  if (!camp) return;
+  const rawCamp = db.camps.find((c) => c.id === campId);
+  if (!rawCamp) return;
+  const camp = normalizeCampDates(rawCamp);
   triggerPrintHtml(`
     ${getPrintHeaderWithSideLogos("AUTORISATION PARENTALE — GROUPE OBION", camp.nom)}
     <p style="margin:12px 0;">Je soussigné(e), parent / tuteur légal, autorise mon enfant à participer au camp :</p>
     <p><strong>Camp :</strong> ${escapeHtml(camp.nom)}</p>
     <p><strong>Type / Branche :</strong> ${escapeHtml(camp.type)} ${camp.branche ? "— " + escapeHtml(camp.branche) : ""}</p>
-    <p><strong>Dates :</strong> ${escapeHtml(camp.dates || "À préciser")}</p>
+    <p><strong>Dates :</strong> ${escapeHtml(formatActivityPeriod(camp))}</p>
     <p><strong>Lieu :</strong> ${escapeHtml(camp.lieu || "À préciser")}</p>
     <p><strong>Supervision :</strong> ${escapeHtml(camp.superviseurs || "Chefs du Groupe OBION")}</p>
+    ${camp.notes ? `<p><strong>Observations :</strong> ${escapeHtml(camp.notes)}</p>` : ""}
     <p style="margin-top:28px;">Signature du parent / tuteur : ___________________________</p>
     ${getPrintCachetHtml("AUTORISATION DE CAMP")}
   `);
 }
 
-/* 6. PÉDAGOGIE & 7. MATÉRIEL */
+/* 6. PÉDAGOGIE (MODIFIABLE DANS L'INTERFACE) & 7. MATÉRIEL */
 function renderPedagogie() {
   const br = document.getElementById("pedagoBrancheSelect").value;
   const refBox = document.getElementById("pedagoReferentielBox");
 
   const editBtnHtml = canManageStructure()
-    ? '<div style="margin-top:10px;"><button type="button" class="btn btn-sm btn-secondary" onclick="openProgReferentielModal()">Modifier les etapes de progression</button></div>'
+    ? '<div style="margin-top:10px;"><button type="button" class="btn btn-sm btn-secondary" onclick="openProgReferentielModal()">✏️ Modifier les étapes de progression</button></div>'
     : "";
 
   if (br && br !== "Toutes" && db.settings.prog && db.settings.prog[br]) {
-    refBox.innerHTML = "<div><strong>Referentiel " + escapeHtml(br) + " :</strong> " + escapeHtml(db.settings.prog[br]) + "</div>" + editBtnHtml;
+    refBox.innerHTML = `<div><strong>Référentiel ${escapeHtml(br)} :</strong> ${escapeHtml(db.settings.prog[br])}</div>${editBtnHtml}`;
   } else {
     const allProg = Object.entries(db.settings.prog || {})
-      .map(function(entry) {
-        return "<div><strong>" + escapeHtml(entry[0]) + " :</strong> " + escapeHtml(entry[1]) + "</div>";
-      })
+      .map(([k, v]) => `<div><strong>${escapeHtml(k)} :</strong> ${escapeHtml(v)}</div>`)
       .join("");
-    refBox.innerHTML = "<div>" + allProg + "</div>" + editBtnHtml;
+    refBox.innerHTML = `<div>${allProg}</div>${editBtnHtml}`;
   }
 
   let list = getScopedScouts();
   if (br && br !== "Toutes") list = list.filter((s) => s.branche === br);
 
-  document.getElementById("pedagoTableBody").innerHTML = list.length
-    ? list.map((s) => `
-      <tr>
-        <td><strong>${escapeHtml(s.nom)} ${escapeHtml(s.prenom)}</strong></td>
-        <td>${escapeHtml(s.branche)}</td>
-        <td><span class="badge badge-green">${escapeHtml(s.etape_pedago || "Debut")}</span></td>
-        <td>${escapeHtml(s.notes_pedago || "-")}</td>
-        <td><button type="button" class="btn btn-sm btn-secondary" onclick="openPedagoModal('${s.id}')">Mettre a jour</button></td>
-      </tr>
-    `).join("")
-    : '<tr><td colspan="5" style="text-align:center; color:var(--muted);">Aucun jeune.</td></tr>';
+  document.getElementById("pedagoTableBody").innerHTML = list.length ? list.map((s) => `
+    <tr>
+      <td><strong>${escapeHtml(s.nom)} ${escapeHtml(s.prenom)}</strong></td>
+      <td>${escapeHtml(s.branche)}</td>
+      <td><span class="badge badge-green">${escapeHtml(s.etape_pedago || "Début")}</span></td>
+      <td>${escapeHtml(s.notes_pedago || "-")}</td>
+      <td><button type="button" class="btn btn-sm btn-secondary" onclick="openPedagoModal('${s.id}')">Mettre à jour</button></td>
+    </tr>
+  `).join("") : `<tr><td colspan="5" style="text-align:center; color:var(--muted);">Aucun jeune.</td></tr>`;
+
+  enhanceCollapsibleTable("pedagoTableBody", "Suivi pédagogique", `${list.length} jeune(s)`);
 }
 
 function openProgReferentielModal() {
   if (!canManageStructure()) return;
   const prog = (db.settings && db.settings.prog) || {};
 
-  const fieldsHtml = BRANCHES.map(function(b) {
-    const val = prog[b] || "";
-    return (
-      '<div class="form-group">' +
-      '<label for="prog_' + escapeHtml(b) + '">' + escapeHtml(b) + "</label>" +
-      '<input type="text" id="prog_' + escapeHtml(b) + '" value="' + escapeHtml(val) + '" placeholder="Ex: Etape 1, Etape 2, Etape 3">' +
-      "</div>"
-    );
-  }).join("");
+  const fieldsHtml = BRANCHES.map((b) => `
+    <div class="form-group">
+      <label for="prog_${escapeHtml(b)}">${escapeHtml(b)}</label>
+      <input type="text" id="prog_${escapeHtml(b)}" value="${escapeHtml(prog[b] || "")}" placeholder="Ex: Étape 1, Étape 2, Étape 3">
+    </div>
+  `).join("");
 
   openModal(
-    "Modifier les etapes de progression par branche",
-    '<form onsubmit="saveProgReferentiel(event)">' +
-      fieldsHtml +
-      '<div class="actions-row">' +
-      '<button type="submit" class="btn btn-success">Enregistrer</button>' +
-      '<button type="button" class="btn btn-secondary" onclick="closeModal()">Annuler</button>' +
-      "</div>" +
-    "</form>"
-  );
-}
-
-async function saveProgReferentiel(e) {
-  e.preventDefault();
-  if (!canManageStructure()) return;
-
-  const nextProg = { ...((db.settings && db.settings.prog) || {}) };
-  BRANCHES.forEach(function(b) {
-    const input = document.getElementById("prog_" + b);
-    if (input) nextProg[b] = input.value.trim();
-  });
-
-  db.settings = {
-    ...db.settings,
-    prog: nextProg
-  };
-
-  closeModal();
-  await persistDb("Mise a jour referentiel progression", "Etapes par branche");
-}
-
-function openPedagoModal(scoutId) {
-  const s = db.scouts.find((x) => x.id === scoutId);
-  if (!s) return;
-
-  const stepsRaw = (db.settings && db.settings.prog && db.settings.prog[s.branche]) || "";
-  const steps = stepsRaw.split(",").map((t) => t.trim()).filter(Boolean);
-
-  const quickSelectHtml = steps.length
-    ? '<div class="form-group">' +
-      "<label>Choisir une etape (" + escapeHtml(s.branche) + ")</label>" +
-      '<select onchange="if(this.value) document.getElementById(\'pd_etape\').value = this.value;">' +
-      '<option value="">-- Selection rapide --</option>' +
-      steps.map(function(st) {
-        const sel = s.etape_pedago === st ? " selected" : "";
-        return '<option value="' + escapeHtml(st) + '"' + sel + ">" + escapeHtml(st) + "</option>";
-      }).join("") +
-      "</select>" +
-      "</div>"
-    : "";
-
-  openModal(
-    "Progression - " + s.nom + " " + s.prenom,
-    '<form onsubmit="savePedago(event, \'' + s.id + "')\">" +
-      quickSelectHtml +
-      '<div class="form-group"><label>Etape</label><input type="text" id="pd_etape" value="' + escapeHtml(s.etape_pedago || "") + '"></div>' +
-      '<div class="form-group"><label>Notes</label><textarea id="pd_notes">' + escapeHtml(s.notes_pedago || "") + "</textarea></div>" +
-      '<div class="actions-row"><button type="submit" class="btn btn-success">Enregistrer</button><button type="button" class="btn btn-secondary" onclick="closeModal()">Annuler</button></div>' +
-    "</form>"
-  );
-}
-
-async function savePedago(e, scoutId) {
-  e.preventDefault();
-  db.scouts = db.scouts.map((s) => s.id === scoutId ? {
-    ...s,
-    etape_pedago: document.getElementById("pd_etape").value.trim(),
-    notes_pedago: document.getElementById("pd_notes").value.trim()
-  } : s);
-  closeModal();
-  await persistDb("Mise a jour pedagogie", scoutId);
-}
-function openProgReferentielModal() {
-  if (!canManageStructure()) return;
-  const prog = (db.settings && db.settings.prog) || {};
-
-  openModal("Modifier les étapes de progression par branche", `
-    <form onsubmit="saveProgReferentiel(event)">
-      ${BRANCHES.map((b) => `
-        <div class="form-group">
-          <label for="prog_${escapeHtml(b)}">${escapeHtml(b)}</label>
-          <input type="text" id="prog_${escapeHtml(b)}" value="${escapeHtml(prog[b] || "")}" placeholder="Ex: Étape 1, Étape 2, Étape 3">
-        </div>
-      `).join("")}
+    "Modifier les étapes de progression par branche",
+    `<form onsubmit="saveProgReferentiel(event)">
+      ${fieldsHtml}
       <div class="actions-row">
         <button type="submit" class="btn btn-success">Enregistrer</button>
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Annuler</button>
       </div>
-    </form>
-  `);
+    </form>`
+  );
 }
 
 async function saveProgReferentiel(e) {
@@ -1540,25 +2153,29 @@ async function saveProgReferentiel(e) {
 function openPedagoModal(scoutId) {
   const s = db.scouts.find((x) => x.id === scoutId);
   if (!s) return;
+
   const stepsRaw = (db.settings && db.settings.prog && db.settings.prog[s.branche]) || "";
   const steps = stepsRaw.split(",").map((t) => t.trim()).filter(Boolean);
 
-  openModal(`Progression - ${escapeHtml(s.nom)} ${escapeHtml(s.prenom)}`, `
-    <form onsubmit="savePedago(event, '${s.id}')">
-      ${steps.length ? `
-        <div class="form-group">
-          <label>Choisir une étape (${escapeHtml(s.branche)})</label>
-          <select onchange="if(this.value) document.getElementById('pd_etape').value = this.value;">
-            <option value="">-- Sélection rapide --</option>
-            ${steps.map((st) => `<option value="${escapeHtml(st)}" ${s.etape_pedago === st ? "selected" : ""}>${escapeHtml(st)}</option>`).join("")}
-          </select>
-        </div>
-      ` : ""}
+  const quickSelectHtml = steps.length
+    ? `<div class="form-group">
+        <label>Choisir une étape (${escapeHtml(s.branche)})</label>
+        <select onchange="if(this.value) document.getElementById('pd_etape').value = this.value;">
+          <option value="">-- Sélection rapide --</option>
+          ${steps.map((st) => `<option value="${escapeHtml(st)}" ${s.etape_pedago === st ? "selected" : ""}>${escapeHtml(st)}</option>`).join("")}
+        </select>
+      </div>`
+    : "";
+
+  openModal(
+    `Progression - ${s.nom} ${s.prenom}`,
+    `<form onsubmit="savePedago(event, '${s.id}')">
+      ${quickSelectHtml}
       <div class="form-group"><label>Étape</label><input type="text" id="pd_etape" value="${escapeHtml(s.etape_pedago || "")}"></div>
       <div class="form-group"><label>Notes</label><textarea id="pd_notes">${escapeHtml(s.notes_pedago || "")}</textarea></div>
       <div class="actions-row"><button type="submit" class="btn btn-success">Enregistrer</button><button type="button" class="btn btn-secondary" onclick="closeModal()">Annuler</button></div>
-    </form>
-  `);
+    </form>`
+  );
 }
 
 async function savePedago(e, scoutId) {
@@ -1585,6 +2202,8 @@ function renderMateriel() {
       </td>
     </tr>
   `).join("") : `<tr><td colspan="5" style="text-align:center; color:var(--muted);">Aucun matériel.</td></tr>`;
+
+  enhanceCollapsibleTable("materielTableBody", "Inventaire du matériel", `${db.materiel.length} article(s)`);
 }
 
 function openMaterielModal(id = null) {
@@ -1624,7 +2243,10 @@ async function deleteMateriel(id) {
   await persistDb("Suppression matériel", id);
 }
 
-/* 8. FINANCES, COTISATIONS (JEUNES & CHEFS), PAIEMENTS ACTIVITÉS/CAMPS, CONTRE-PASSATION & REÇUS */
+/* ============================================================================
+   8. FINANCES COMPLÈTES : BUDGET PRÉVISIONNEL, COTISATIONS (JEUNES/CHEFS),
+      INSCRIPTIONS & VERSEMENTS PARTIELS PAR ACTIVITÉ/CAMP, CONTRE-PASSATION
+   ============================================================================ */
 function renderWaveTresorerieBox() {
   const box = document.getElementById("waveTresorerieBox");
   const url = String((db.settings && db.settings.wave_url) || "").trim();
@@ -1695,6 +2317,19 @@ function renderCotisationsSuivi() {
   const tbody = document.getElementById("cotisationsSuiviBody");
   if (!sel || !tbody) return;
 
+  if (!document.getElementById("cotGroupFilter")) {
+    const groupSel = document.createElement("select");
+    groupSel.id = "cotGroupFilter";
+    groupSel.style.width = "auto";
+    groupSel.style.marginRight = "8px";
+    groupSel.onchange = () => renderCotisationsSuivi();
+    groupSel.innerHTML = `
+      <option value="jeunes">Jeunes (${formatMoney(db.settings.cot_mens_j ?? 1000)}/mois)</option>
+      <option value="chefs">Chefs (${formatMoney(db.settings.cot_mens_chef ?? 2000)}/mois)</option>
+    `;
+    sel.parentNode.insertBefore(groupSel, sel);
+  }
+
   const prevVal = sel.value;
   const opts = getAvailableCotisationsOptions();
   sel.innerHTML = opts.map((o) => `<option value="${escapeHtml(o.id)}">${escapeHtml(o.label)} (${formatMoney(o.montant)})</option>`).join("");
@@ -1705,18 +2340,19 @@ function renderCotisationsSuivi() {
   const group = getCotGroupFilter();
 
   let counterEl = document.getElementById("cotPaymentCounter");
-  if (!counterEl && tbody.parentElement) {
+  if (!counterEl && tbody.closest("table")) {
     counterEl = document.createElement("div");
     counterEl.id = "cotPaymentCounter";
     counterEl.style.marginBottom = "10px";
     counterEl.style.fontSize = "0.86rem";
-    counterEl.style.color = "var(--muted)";
-    tbody.parentElement.parentElement.insertBefore(counterEl, tbody.parentElement);
+    counterEl.style.color = "#334155";
+    tbody.closest("table").parentNode.insertBefore(counterEl, tbody.closest("table"));
   }
 
   if (!activeCot) {
     if (counterEl) counterEl.textContent = "";
     tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; color:var(--muted);">Aucune cotisation disponible.</td></tr>`;
+    enhanceCollapsibleTable("cotisationsSuiviBody", "Suivi des cotisations", "0 élément");
     return;
   }
 
@@ -1748,6 +2384,8 @@ function renderCotisationsSuivi() {
         </tr>
       `;
     }).join("") : `<tr><td colspan="5" style="text-align:center; color:var(--muted);">Aucun chef trouvé.</td></tr>`;
+
+    enhanceCollapsibleTable("cotisationsSuiviBody", "Suivi des cotisations (Chefs)", `${chefsList.length} chef(s)`);
     return;
   }
 
@@ -1789,6 +2427,8 @@ function renderCotisationsSuivi() {
       </tr>
     `;
   }).join("") : `<tr><td colspan="5" style="text-align:center; color:var(--muted);">Aucun jeune.</td></tr>`;
+
+  enhanceCollapsibleTable("cotisationsSuiviBody", "Suivi des cotisations (Jeunes)", `${list.length} jeune(s)`);
 }
 
 async function confirmAnnuelleByMatricule(scoutId, matVal) {
@@ -1950,91 +2590,529 @@ function openReceiptForChefCot(chefId, cotId) {
   `);
 }
 
-/* PAIEMENTS PAR ACTIVITÉ OU CAMP À PRIX FIXÉ */
+/* ============================================================================
+   PARTICIPATIONS INDIVIDUELLES, INSCRIPTIONS & VERSEMENTS PARTIELS PAR ACTIVITÉ/CAMP
+   ============================================================================ */
 function getPaidActivitiesList() {
   return [
-    ...db.activites.filter((a) => Number(a.tarif || 0) > 0).map((a) => ({ id: a.id, title: `[Programme] ${a.titre}`, price: Number(a.tarif || 0) })),
-    ...db.camps.filter((c) => Number(c.frais || 0) > 0).map((c) => ({ id: c.id, title: `[Camp] ${c.nom}`, price: Number(c.frais || 0) }))
+    ...db.activites.map((a) => ({
+      id: a.id,
+      kind: "activite",
+      title: `[Programme] ${a.titre}`,
+      price: Number(a.tarif || 0),
+      branche: a.branche || ""
+    })),
+    ...db.camps.map((c) => ({
+      id: c.id,
+      kind: "camp",
+      title: `[Camp] ${c.nom}`,
+      price: Number(c.frais || 0),
+      branche: c.branche || ""
+    }))
   ];
+}
+
+function getParticipantRecord(actId, scoutId, defaultDue) {
+  const key = `${actId}__${scoutId}`;
+  const existing = db.activityInscriptions[key];
+  if (existing && typeof existing === "object") {
+    const versements = Array.isArray(existing.versements) ? existing.versements : [];
+    const totalPaye = versements
+      .filter((v) => !v.annule)
+      .reduce((acc, v) => acc + Number(v.montant || 0), 0);
+    const montantDu = existing.montant_du !== undefined ? Number(existing.montant_du) : Number(defaultDue || 0);
+    const reste = Math.max(0, montantDu - totalPaye);
+    let statut = "Non payé";
+    if (montantDu <= 0 || totalPaye >= montantDu) statut = "Payé";
+    else if (totalPaye > 0) statut = "Partiel";
+    return {
+      inscribed: existing.inscribed !== false,
+      montant_du: montantDu,
+      versements,
+      totalPaye,
+      reste,
+      statut
+    };
+  }
+
+  // Compatibilité ascendante avec db.activityPayments[key]
+  const legacyPaid = Boolean(db.activityPayments[key]);
+  const due = Number(defaultDue || 0);
+  const totalPaye = legacyPaid ? due : 0;
+  return {
+    inscribed: legacyPaid,
+    montant_du: due,
+    versements: legacyPaid && due > 0
+      ? [{ id: `legacy_${key}`, date: "", montant: due, mode: "Espèces", annule: false }]
+      : [],
+    totalPaye,
+    reste: Math.max(0, due - totalPaye),
+    statut: legacyPaid ? "Payé" : "Non payé"
+  };
+}
+
+async function enrollScoutInActivity(actId, scoutId, silent = false) {
+  if (!canManageFinances()) return;
+  const act = getPaidActivitiesList().find((x) => x.id === actId);
+  if (!act) return;
+  const key = `${actId}__${scoutId}`;
+  const current = getParticipantRecord(actId, scoutId, act.price);
+  db.activityInscriptions[key] = {
+    inscribed: true,
+    montant_du: current.montant_du || act.price,
+    versements: current.versements
+  };
+  if (!silent) {
+    await persistDb("Inscription activité/camp", `${act.title} — ${scoutId}`);
+  }
+}
+
+async function enrollAllScoutsInActivity(actId) {
+  if (!canManageFinances()) return;
+  const act = getPaidActivitiesList().find((x) => x.id === actId);
+  if (!act) return;
+  const targets = act.branche
+    ? db.scouts.filter((s) => s.branche === act.branche)
+    : db.scouts;
+  if (!targets.length) {
+    alert("Aucun jeune concerné.");
+    return;
+  }
+  targets.forEach((s) => {
+    const key = `${actId}__${s.id}`;
+    const current = getParticipantRecord(actId, s.id, act.price);
+    db.activityInscriptions[key] = {
+      inscribed: true,
+      montant_du: current.montant_du || act.price,
+      versements: current.versements
+    };
+  });
+  await persistDb("Inscription groupée activité/camp", `${act.title} (${targets.length} jeunes)`);
+}
+
+function openIndividualInscriptionModal(actId) {
+  if (!canManageFinances()) return;
+  const act = getPaidActivitiesList().find((x) => x.id === actId);
+  if (!act) return;
+  const nonInscrits = db.scouts.filter((s) => !getParticipantRecord(actId, s.id, act.price).inscribed);
+  if (!nonInscrits.length) {
+    alert("Tous les jeunes sont déjà inscrits à cette activité.");
+    return;
+  }
+  openModal(`Inscrire un jeune — ${act.title}`, `
+    <form onsubmit="submitIndividualInscription(event, '${actId}')">
+      <div class="form-group">
+        <label>Jeune à inscrire *</label>
+        <select id="ins_scout_id">
+          ${nonInscrits.map((s) => `<option value="${s.id}">${escapeHtml(s.nom)} ${escapeHtml(s.prenom)} (${escapeHtml(s.branche)})</option>`).join("")}
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Montant dû par ce jeune (FCFA)</label>
+        <input type="number" id="ins_montant_du" min="0" value="${Number(act.price || 0)}" required>
+      </div>
+      <div class="actions-row">
+        <button type="submit" class="btn btn-success">Inscrire</button>
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Annuler</button>
+      </div>
+    </form>
+  `);
+}
+
+async function submitIndividualInscription(e, actId) {
+  e.preventDefault();
+  const scoutId = document.getElementById("ins_scout_id").value;
+  const due = Number(document.getElementById("ins_montant_du").value || 0);
+  const key = `${actId}__${scoutId}`;
+  const current = getParticipantRecord(actId, scoutId, due);
+  db.activityInscriptions[key] = {
+    inscribed: true,
+    montant_du: due,
+    versements: current.versements
+  };
+  closeModal();
+  await persistDb("Inscription individuelle", `${actId} — ${scoutId}`);
+}
+
+function openVersementModal(actId, scoutId) {
+  if (!canManageFinances()) return;
+  const act = getPaidActivitiesList().find((x) => x.id === actId);
+  const scout = db.scouts.find((s) => s.id === scoutId);
+  if (!act || !scout) return;
+  const rec = getParticipantRecord(actId, scoutId, act.price);
+
+  const histHtml = rec.versements.length
+    ? `<table style="width:100%; border-collapse:collapse; margin-top:8px; font-size:0.82rem;">
+        <thead>
+          <tr>
+            <th style="border:1px solid #cbd5e1; padding:4px;">Date</th>
+            <th style="border:1px solid #cbd5e1; padding:4px;">Montant</th>
+            <th style="border:1px solid #cbd5e1; padding:4px;">Mode</th>
+            <th style="border:1px solid #cbd5e1; padding:4px;">État / Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rec.versements.map((v) => `
+            <tr>
+              <td style="border:1px solid #cbd5e1; padding:4px;">${escapeHtml(v.date || "-")}</td>
+              <td style="border:1px solid #cbd5e1; padding:4px;">${formatMoney(v.montant)}</td>
+              <td style="border:1px solid #cbd5e1; padding:4px;">${escapeHtml(v.mode || "Espèces")}</td>
+              <td style="border:1px solid #cbd5e1; padding:4px;">
+                ${v.annule
+                  ? `<span class="badge badge-red">Annulé (${escapeHtml(v.motifAnnulation || "Motif")})</span>`
+                  : `<button type="button" class="btn btn-sm btn-danger" onclick="cancelActivityVersement('${actId}', '${scoutId}', '${v.id}')">Annuler</button>`}
+              </td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>`
+    : `<p style="color:var(--muted); font-size:0.82rem;">Aucun versement enregistré pour le moment.</p>`;
+
+  openModal(`Versements — ${scout.nom} ${scout.prenom}`, `
+    <div style="margin-bottom:10px; padding:8px; background:#f8fafc; border-radius:6px; font-size:0.86rem;">
+      <strong>${escapeHtml(act.title)}</strong><br>
+      Dû : <strong>${formatMoney(rec.montant_du)}</strong> · Payé : <strong style="color:var(--success);">${formatMoney(rec.totalPaye)}</strong> · Reste : <strong style="color:var(--danger);">${formatMoney(rec.reste)}</strong>
+    </div>
+    <form onsubmit="saveActivityVersement(event, '${actId}', '${scoutId}')">
+      <div class="form-row">
+        <div class="form-group"><label>Nouveau versement (FCFA) *</label><input type="number" id="vs_montant" min="1" value="${rec.reste > 0 ? rec.reste : act.price}" required></div>
+        <div class="form-group">
+          <label>Mode de paiement *</label>
+          <select id="vs_mode">
+            <option value="Espèces">Espèces</option>
+            <option value="Wave">Wave</option>
+            <option value="Virement">Virement</option>
+            <option value="Autre">Autre</option>
+          </select>
+        </div>
+        <div class="form-group"><label>Date *</label><input type="date" id="vs_date" value="${new Date().toISOString().slice(0, 10)}" required></div>
+      </div>
+      <div class="actions-row">
+        <button type="submit" class="btn btn-success">Enregistrer le versement</button>
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Fermer</button>
+      </div>
+    </form>
+    <div style="margin-top:14px;">
+      <strong>Historique des versements</strong>
+      ${histHtml}
+    </div>
+  `);
+}
+
+async function saveActivityVersement(e, actId, scoutId) {
+  e.preventDefault();
+  if (!canManageFinances()) return;
+  const act = getPaidActivitiesList().find((x) => x.id === actId);
+  const scout = db.scouts.find((s) => s.id === scoutId);
+  if (!act || !scout) return;
+
+  const montant = Number(document.getElementById("vs_montant").value || 0);
+  const mode = document.getElementById("vs_mode").value;
+  const date = document.getElementById("vs_date").value || new Date().toISOString().slice(0, 10);
+  if (montant <= 0) return;
+
+  const key = `${actId}__${scoutId}`;
+  const rec = getParticipantRecord(actId, scoutId, act.price);
+  const versementId = uid("vers");
+  const nextVersements = [
+    ...rec.versements,
+    { id: versementId, date, montant, mode, annule: false }
+  ];
+
+  db.activityInscriptions[key] = {
+    inscribed: true,
+    montant_du: rec.montant_du,
+    versements: nextVersements
+  };
+
+  const updatedRec = getParticipantRecord(actId, scoutId, act.price);
+  db.activityPayments[key] = updatedRec.statut === "Payé";
+
+  const categorie = act.kind === "camp" ? "Participation camp" : "Participation activité";
+  const libelle = `${act.title} — ${scout.nom} ${scout.prenom} (${mode})`;
+  db.finances.unshift({
+    id: uid("fin"),
+    date,
+    type: "entree",
+    categorie,
+    libelle,
+    montant,
+    activityId: actId,
+    scoutId,
+    versementId
+  });
+
+  closeModal();
+  await persistDb("Versement activité/camp", `${libelle} : ${formatMoney(montant)}`);
+}
+
+async function cancelActivityVersement(actId, scoutId, versementId) {
+  if (!canManageFinances()) return;
+  const act = getPaidActivitiesList().find((x) => x.id === actId);
+  const scout = db.scouts.find((s) => s.id === scoutId);
+  if (!act || !scout) return;
+
+  const motif = prompt("Motif de l'annulation du versement :");
+  if (!motif || !motif.trim()) {
+    alert("Le motif d'annulation est obligatoire pour conserver la traçabilité.");
+    return;
+  }
+
+  const key = `${actId}__${scoutId}`;
+  const rec = getParticipantRecord(actId, scoutId, act.price);
+  const targetVers = rec.versements.find((v) => v.id === versementId);
+  if (!targetVers || targetVers.annule) return;
+
+  const nextVersements = rec.versements.map((v) =>
+    v.id === versementId ? { ...v, annule: true, motifAnnulation: motif.trim(), dateAnnulation: new Date().toISOString().slice(0, 10) } : v
+  );
+
+  db.activityInscriptions[key] = {
+    inscribed: true,
+    montant_du: rec.montant_du,
+    versements: nextVersements
+  };
+
+  const updatedRec = getParticipantRecord(actId, scoutId, act.price);
+  db.activityPayments[key] = updatedRec.statut === "Payé";
+
+  const categorie = act.kind === "camp" ? "Participation camp" : "Participation activité";
+  const rev = createReversalEntry({
+    categorie,
+    montant: targetVers.montant,
+    originalLibelle: `${act.title} — ${scout.nom} ${scout.prenom} (${targetVers.mode || "Espèces"})`,
+    reason: motif.trim(),
+    activityId: actId
+  });
+  if (rev) db.finances.unshift(rev);
+
+  closeModal();
+  await persistDb("Annulation versement activité/camp", `${act.title} — ${scout.nom} ${scout.prenom} (${motif.trim()})`);
 }
 
 function renderActivityPaymentsList() {
   if (!canManageFinances()) return;
   const paidActs = getPaidActivitiesList();
   const sel = document.getElementById("paidActivitySelect");
+  const tbody = document.getElementById("activityPaymentsBody");
+  if (!sel || !tbody) return;
+
   const prev = sel.value;
   sel.innerHTML = paidActs.length
     ? paidActs.map((x) => `<option value="${escapeHtml(x.id)}">${escapeHtml(x.title)} (${formatMoney(x.price)})</option>`).join("")
-    : `<option value="">Aucune activité / camp avec tarif fixé</option>`;
+    : `<option value="">Aucune activité / camp</option>`;
 
   if (prev && paidActs.some((x) => x.id === prev)) sel.value = prev;
   const current = paidActs.find((x) => x.id === sel.value) || paidActs[0];
 
+  const table = tbody.closest("table");
+  if (table) {
+    const theadRow = table.querySelector("thead tr");
+    if (theadRow) {
+      theadRow.innerHTML = `
+        <th>Jeune</th>
+        <th>Branche</th>
+        <th>Dû / Payé / Reste</th>
+        <th>Statut</th>
+        <th>Actions</th>
+      `;
+    }
+  }
+
   if (!current) {
-    document.getElementById("activityPaymentSummary").textContent = "Ajoutez un tarif sur une activité ou un camp pour pointer qui a payé.";
-    document.getElementById("activityPaymentsBody").innerHTML = "";
+    document.getElementById("activityPaymentSummary").textContent = "Ajoutez une activité ou un camp pour gérer les inscriptions et paiements.";
+    tbody.innerHTML = "";
+    enhanceCollapsibleTable("activityPaymentsBody", "Participations aux activités & camps", "0 inscrit");
     return;
   }
 
-  const paidCount = db.scouts.filter((s) => Boolean(db.activityPayments[`${current.id}__${s.id}`])).length;
-  document.getElementById("activityPaymentSummary").innerHTML =
-    `Tarif : <strong>${formatMoney(current.price)}</strong> · Payé : <strong>${paidCount}</strong> / ${db.scouts.length} jeune(s)`;
+  const enrolledScouts = db.scouts.filter((s) => getParticipantRecord(current.id, s.id, current.price).inscribed);
+  let totalAttendu = 0;
+  let totalEncaisse = 0;
+  let nbPayes = 0;
+  let nbPartiels = 0;
+  let nbNonPayes = 0;
 
-  document.getElementById("activityPaymentsBody").innerHTML = db.scouts.map((s) => {
-    const isPaid = Boolean(db.activityPayments[`${current.id}__${s.id}`]);
+  enrolledScouts.forEach((s) => {
+    const rec = getParticipantRecord(current.id, s.id, current.price);
+    totalAttendu += rec.montant_du;
+    totalEncaisse += rec.totalPaye;
+    if (rec.statut === "Payé") nbPayes++;
+    else if (rec.statut === "Partiel") nbPartiels++;
+    else nbNonPayes++;
+  });
+  const totalRestant = Math.max(0, totalAttendu - totalEncaisse);
+
+  document.getElementById("activityPaymentSummary").innerHTML = `
+    <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+      <div>
+        Inscrits : <strong>${enrolledScouts.length}</strong> ·
+        Attendu : <strong>${formatMoney(totalAttendu)}</strong> ·
+        Encaissé : <strong style="color:var(--success);">${formatMoney(totalEncaisse)}</strong> ·
+        Reste : <strong style="color:var(--danger);">${formatMoney(totalRestant)}</strong><br>
+        <small>Payés : <strong>${nbPayes}</strong> · Partiels : <strong>${nbPartiels}</strong> · Non payés : <strong>${nbNonPayes}</strong></small>
+      </div>
+      <div class="actions-row">
+        <button type="button" class="btn btn-sm btn-secondary" onclick="openIndividualInscriptionModal('${current.id}')">+ Inscrire un jeune</button>
+        <button type="button" class="btn btn-sm btn-success" onclick="enrollAllScoutsInActivity('${current.id}')">Inscrire tous les concernés</button>
+      </div>
+    </div>
+  `;
+
+  tbody.innerHTML = enrolledScouts.length ? enrolledScouts.map((s) => {
+    const rec = getParticipantRecord(current.id, s.id, current.price);
+    const badgeClass = rec.statut === "Payé" ? "badge-green" : (rec.statut === "Partiel" ? "badge-amber" : "badge-red");
     return `
       <tr>
         <td><strong>${escapeHtml(s.nom)} ${escapeHtml(s.prenom)}</strong></td>
         <td>${escapeHtml(s.branche)}</td>
         <td>
-          <button type="button" class="btn btn-sm ${isPaid ? "btn-success" : "btn-warning"}" onclick="toggleActivityPaymentById('${current.id}', '${s.id}')">
-            ${isPaid ? "✅ Payé" : "❌ Non payé"}
-          </button>
+          Dû : ${formatMoney(rec.montant_du)}<br>
+          Payé : <strong>${formatMoney(rec.totalPaye)}</strong> · Reste : <strong>${formatMoney(rec.reste)}</strong>
         </td>
+        <td><span class="badge ${badgeClass}">${escapeHtml(rec.statut)}</span></td>
         <td>
-          <button type="button" class="btn btn-sm btn-accent" onclick="openReceiptForActivity('${s.id}', '${current.id}')">🧾 Reçu</button>
+          <div class="actions-row">
+            <button type="button" class="btn btn-sm btn-success" onclick="openVersementModal('${current.id}', '${s.id}')">💳 Versements</button>
+            <button type="button" class="btn btn-sm btn-accent" onclick="openReceiptForActivity('${s.id}', '${current.id}')">🧾 Reçu</button>
+          </div>
         </td>
       </tr>
     `;
-  }).join("");
+  }).join("") : `<tr><td colspan="5" style="text-align:center; color:var(--muted);">Aucun jeune inscrit. Cliquez sur « Inscrire un jeune » ou « Inscrire tous les concernés ».</td></tr>`;
+
+  enhanceCollapsibleTable("activityPaymentsBody", "Participations aux activités & camps", `${enrolledScouts.length} inscrit(s)`);
 }
 
 async function toggleActivityPaymentById(actId, scoutId) {
-  if (!canManageFinances()) return;
-  const scout = db.scouts.find((s) => s.id === scoutId);
-  const current = getPaidActivitiesList().find((x) => x.id === actId);
-  if (!scout || !current) return;
-
-  const key = `${current.id}__${scoutId}`;
-  const nextPaid = !db.activityPayments[key];
-  db.activityPayments[key] = nextPaid;
-  const libelle = `${current.title} — ${scout.nom} ${scout.prenom}`;
-  const montant = Number(current.price || 0);
-
-  if (nextPaid && montant > 0) {
-    db.finances.unshift({
-      id: uid("fin"),
-      date: new Date().toISOString().slice(0, 10),
-      type: "entree",
-      categorie: "Activité / Camp",
-      libelle,
-      montant
-    });
-  } else if (!nextPaid && montant > 0) {
-    const rev = createReversalEntry({
-      categorie: "Activité / Camp",
-      montant,
-      originalLibelle: libelle,
-      reason: "Paiement activité/camp annulé"
-    });
-    if (rev) db.finances.unshift(rev);
-  }
-  await persistDb(nextPaid ? "Paiement activité/camp" : "Contre-passation activité/camp", libelle);
+  openVersementModal(actId, scoutId);
 }
 
 function openReceiptForActivity(scoutId, actId) {
   const current = getPaidActivitiesList().find((x) => x.id === actId);
-  openReceiptForScout(scoutId, current ? current.title : "Activité", current ? current.price : 0);
+  const rec = current ? getParticipantRecord(actId, scoutId, current.price) : null;
+  openReceiptForScout(scoutId, current ? current.title : "Activité", rec && rec.totalPaye > 0 ? rec.totalPaye : (current ? current.price : 0));
+}
+
+/* BUDGET PRÉVISIONNEL (DISTINCT DES FINANCES RÉELLES) */
+function openBudgetModal(id = null) {
+  if (!canManageFinances()) return;
+  const existing = id ? db.budgets.find((b) => b.id === id) : null;
+  const acts = getPaidActivitiesList();
+  openModal(existing ? "Modifier ligne budgétaire" : "Ajouter au budget prévisionnel", `
+    <form onsubmit="saveBudgetItem(event, '${existing ? existing.id : ""}')">
+      <div class="form-row">
+        <div class="form-group">
+          <label>Type prévisionnel *</label>
+          <select id="bg_type">
+            <option value="recette" ${!existing || existing.type === "recette" ? "selected" : ""}>Recette prévue</option>
+            <option value="depense" ${existing && existing.type === "depense" ? "selected" : ""}>Dépense prévue</option>
+          </select>
+        </div>
+        <div class="form-group"><label>Montant prévu (FCFA) *</label><input type="number" id="bg_montant" min="0" value="${existing ? Number(existing.montant || 0) : ""}" required></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label>Libellé *</label><input type="text" id="bg_libelle" value="${escapeHtml(existing ? existing.libelle : "")}" required></div>
+        <div class="form-group">
+          <label>Activité / Camp lié (facultatif)</label>
+          <select id="bg_act">
+            <option value="">Budget général</option>
+            ${acts.map((a) => `<option value="${escapeHtml(a.id)}" ${existing && existing.activityId === a.id ? "selected" : ""}>${escapeHtml(a.title)}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+      <div class="actions-row">
+        <button type="submit" class="btn btn-success">Enregistrer</button>
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Annuler</button>
+      </div>
+    </form>
+  `);
+}
+
+async function saveBudgetItem(e, id) {
+  e.preventDefault();
+  if (!canManageFinances()) return;
+  const payload = {
+    id: id || uid("bud"),
+    type: document.getElementById("bg_type").value,
+    montant: Number(document.getElementById("bg_montant").value || 0),
+    libelle: document.getElementById("bg_libelle").value.trim(),
+    activityId: document.getElementById("bg_act").value
+  };
+  if (id) db.budgets = db.budgets.map((b) => (b.id === id ? payload : b));
+  else db.budgets.unshift(payload);
+  closeModal();
+  await persistDb(id ? "Modification budget prévisionnel" : "Ajout budget prévisionnel", `${payload.libelle} (${formatMoney(payload.montant)})`);
+}
+
+async function deleteBudgetItem(id) {
+  if (!canManageFinances()) return;
+  db.budgets = db.budgets.filter((b) => b.id !== id);
+  await persistDb("Suppression ligne budget", id);
+}
+
+function renderBudgetSection() {
+  const finTable = document.getElementById("financesTableBody")?.closest("table");
+  if (!finTable) return;
+  let budgetCard = document.getElementById("obionBudgetCard");
+  if (!budgetCard) {
+    budgetCard = document.createElement("div");
+    budgetCard.id = "obionBudgetCard";
+    budgetCard.style.marginBottom = "14px";
+    budgetCard.style.padding = "12px";
+    budgetCard.style.border = "1px solid #cbd5e1";
+    budgetCard.style.borderRadius = "10px";
+    budgetCard.style.background = "#f8fafc";
+    const anchor = document.getElementById("collapse_wrap_financesTableBody") || finTable;
+    anchor.parentNode.insertBefore(budgetCard, anchor);
+  }
+
+  const recPrev = db.budgets.filter((b) => b.type === "recette").reduce((a, b) => a + Number(b.montant || 0), 0);
+  const depPrev = db.budgets.filter((b) => b.type === "depense").reduce((a, b) => a + Number(b.montant || 0), 0);
+
+  budgetCard.innerHTML = `
+    <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+      <div>
+        <strong>📊 Budget prévisionnel (distinct des opérations réelles)</strong><br>
+        <small>Recettes prévues : <strong>${formatMoney(recPrev)}</strong> · Dépenses prévues : <strong>${formatMoney(depPrev)}</strong> · Solde prévu : <strong>${formatMoney(recPrev - depPrev)}</strong></small>
+      </div>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="openBudgetModal()">+ Ligne budgétaire</button>
+    </div>
+    <table class="obion-responsive-table" style="width:100%; border-collapse:collapse;">
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Libellé</th>
+          <th>Montant prévu</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="budgetsTableBody">
+        ${db.budgets.length ? db.budgets.map((b) => `
+          <tr>
+            <td data-label="Type">${b.type === "recette" ? `<span class="badge badge-green">Recette prévue</span>` : `<span class="badge badge-amber">Dépense prévue</span>`}</td>
+            <td data-label="Libellé"><strong>${escapeHtml(b.libelle)}</strong></td>
+            <td data-label="Montant">${formatMoney(b.montant)}</td>
+            <td data-label="Actions">
+              <button type="button" class="btn btn-sm btn-secondary" onclick="openBudgetModal('${b.id}')">Modifier</button>
+              <button type="button" class="btn btn-sm btn-danger" onclick="deleteBudgetItem('${b.id}')">Suppr.</button>
+            </td>
+          </tr>
+        `).join("") : `<tr><td colspan="4" style="text-align:center; color:var(--muted);">Aucune ligne au budget prévisionnel.</td></tr>`}
+      </tbody>
+    </table>
+  `;
+  enhanceCollapsibleTable("budgetsTableBody", "Budget prévisionnel", `${db.budgets.length} ligne(s)`);
+}
+
+function toggleFinancesSort(key) {
+  if (tableSortStates.finances.key === key) {
+    tableSortStates.finances.dir = tableSortStates.finances.dir === "asc" ? "desc" : "asc";
+  } else {
+    tableSortStates.finances.key = key;
+    tableSortStates.finances.dir = "desc";
+  }
+  renderFinances();
 }
 
 function renderFinances() {
@@ -2042,25 +3120,73 @@ function renderFinances() {
   renderWaveTresorerieBox();
   renderCotisationsSuivi();
   renderActivityPaymentsList();
+  renderBudgetSection();
 
   const month = document.getElementById("financeMonthPicker").value || new Date().toISOString().slice(0, 7);
   const monthEntries = db.finances.filter((f) => String(f.date || "").startsWith(month));
   const entreesMois = monthEntries.filter((f) => f.type === "entree").reduce((a, b) => a + Number(b.montant || 0), 0);
   const sortiesMois = monthEntries.filter((f) => f.type === "sortie").reduce((a, b) => a + Number(b.montant || 0), 0);
   const soldeGlobal = db.finances.reduce((a, b) => a + (b.type === "entree" ? Number(b.montant || 0) : -Number(b.montant || 0)), 0);
-  const partEccEstimee = db.scouts.filter((s) => s.cotisation_annuelle === "paye" && s.matricule).length * Number(db.settings.cot_j_ascci || 2085);
+
+  // Calcul des cotisations impayées et participations activités restant à encaisser
+  const cotMensJ = Number(db.settings.cot_mens_j ?? 1000);
+  const unpaidMensJeunes = db.scouts.filter((s) => !db.cotisationPayments[`mens_${month}__${s.id}`]).length * cotMensJ;
+  let resteActivitesTotal = 0;
+  getPaidActivitiesList().forEach((act) => {
+    db.scouts.forEach((s) => {
+      const rec = getParticipantRecord(act.id, s.id, act.price);
+      if (rec.inscribed) resteActivitesTotal += rec.reste;
+    });
+  });
 
   document.getElementById("financeKpiGrid").innerHTML = `
-    <div class="kpi-box"><div class="kpi-label">Entrées (${escapeHtml(month)})</div><div class="kpi-value" style="color:var(--success);">${formatMoney(entreesMois)}</div></div>
-    <div class="kpi-box"><div class="kpi-label">Sorties (${escapeHtml(month)})</div><div class="kpi-value" style="color:var(--danger);">${formatMoney(sortiesMois)}</div></div>
-    <div class="kpi-box"><div class="kpi-label">Solde global</div><div class="kpi-value">${formatMoney(soldeGlobal)}</div></div>
-    <div class="kpi-box"><div class="kpi-label">Repère part ECC confirmée</div><div class="kpi-value">${formatMoney(partEccEstimee)}</div></div>
+    <div class="kpi-box"><div class="kpi-label">Recettes réelles (${escapeHtml(month)})</div><div class="kpi-value" style="color:var(--success);">${formatMoney(entreesMois)}</div></div>
+    <div class="kpi-box"><div class="kpi-label">Dépenses réelles (${escapeHtml(month)})</div><div class="kpi-value" style="color:var(--danger);">${formatMoney(sortiesMois)}</div></div>
+    <div class="kpi-box"><div class="kpi-label">Solde réel global</div><div class="kpi-value">${formatMoney(soldeGlobal)}</div></div>
+    <div class="kpi-box"><div class="kpi-label">Impayés (${escapeHtml(month)}) & Reste activités</div><div class="kpi-value" style="font-size:1rem;">${formatMoney(unpaidMensJeunes + resteActivitesTotal)}</div><div class="kpi-sub">Cotis. : ${formatMoney(unpaidMensJeunes)} · Act. : ${formatMoney(resteActivitesTotal)}</div></div>
   `;
 
-  document.getElementById("financesTableBody").innerHTML = db.finances.length ? db.finances.map((f) => `
+  const finTbody = document.getElementById("financesTableBody");
+  let finTools = document.getElementById("financesExtraToolbar");
+  if (!finTools && finTbody && finTbody.closest("table")) {
+    finTools = document.createElement("div");
+    finTools.id = "financesExtraToolbar";
+    finTools.className = "obion-toolbar";
+    finTools.innerHTML = `
+      <input type="text" id="finSearchInput" placeholder="Rechercher libellé / catégorie..." oninput="renderFinances()" style="width:190px;">
+      <select id="finTypeFilter" onchange="renderFinances()" style="width:auto;">
+        <option value="all">Toutes opérations</option>
+        <option value="entree">Recettes / Entrées</option>
+        <option value="sortie">Dépenses / Sorties</option>
+      </select>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="toggleFinancesSort('date')">Tri Date</button>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="toggleFinancesSort('montant')">Tri Montant</button>
+      <span id="finFilterCountBadge" class="badge badge-blue"></span>
+    `;
+    finTbody.closest("table").parentNode.insertBefore(finTools, finTbody.closest("table"));
+  }
+
+  const finQ = (document.getElementById("finSearchInput")?.value || "").trim().toLowerCase();
+  const finType = document.getElementById("finTypeFilter")?.value || "all";
+  let finList = [...db.finances];
+  if (finType !== "all") finList = finList.filter((f) => f.type === finType);
+  if (finQ) finList = finList.filter((f) => `${f.libelle} ${f.categorie} ${f.date}`.toLowerCase().includes(finQ));
+
+  finList.sort((a, b) => {
+    const dir = tableSortStates.finances.dir === "asc" ? 1 : -1;
+    if (tableSortStates.finances.key === "montant") {
+      return (Number(a.montant || 0) - Number(b.montant || 0)) * dir;
+    }
+    return String(a.date || "").localeCompare(String(b.date || "")) * dir;
+  });
+
+  const finBadge = document.getElementById("finFilterCountBadge");
+  if (finBadge) finBadge.textContent = `${finList.length} opération(s)`;
+
+  finTbody.innerHTML = finList.length ? finList.map((f) => `
     <tr>
       <td>${escapeHtml(f.date || "-")}</td>
-      <td>${f.type === "entree" ? `<span class="badge badge-green">Entrée</span>` : `<span class="badge badge-red">Sortie</span>`}</td>
+      <td>${f.type === "entree" ? `<span class="badge badge-green">Recette</span>` : `<span class="badge badge-red">Dépense</span>`}</td>
       <td>${escapeHtml(f.categorie || "Général")}</td>
       <td><strong>${escapeHtml(f.libelle)}</strong></td>
       <td><strong>${formatMoney(f.montant)}</strong></td>
@@ -2074,6 +3200,8 @@ function renderFinances() {
     </tr>
   `).join("") : `<tr><td colspan="6" style="text-align:center; color:var(--muted);">Aucune écriture.</td></tr>`;
 
+  enhanceCollapsibleTable("financesTableBody", "Journal financier (Recettes & Dépenses)", `${finList.length} opération(s)`);
+
   document.getElementById("donsTableBody").innerHTML = db.dons.length ? db.dons.map((d) => `
     <tr>
       <td>${escapeHtml(d.date || "-")}</td>
@@ -2084,6 +3212,8 @@ function renderFinances() {
     </tr>
   `).join("") : `<tr><td colspan="5" style="text-align:center; color:var(--muted);">Aucun don.</td></tr>`;
 
+  enhanceCollapsibleTable("donsTableBody", "Registre des dons", `${db.dons.length} don(s)`);
+
   document.getElementById("auditLogTableBody").innerHTML = db.auditLog.length ? db.auditLog.slice(0, 30).map((l) => `
     <tr>
       <td>${escapeHtml(l.date)}</td>
@@ -2092,6 +3222,8 @@ function renderFinances() {
       <td>${escapeHtml(l.detail)}</td>
     </tr>
   `).join("") : `<tr><td colspan="4" style="text-align:center; color:var(--muted);">Aucune trace.</td></tr>`;
+
+  enhanceCollapsibleTable("auditLogTableBody", "Journal d'audit & traçabilité", `${db.auditLog.length} trace(s)`);
 }
 
 function openFinanceModal(id = null) {
@@ -2104,8 +3236,8 @@ function openFinanceModal(id = null) {
         <div class="form-group">
           <label>Type *</label>
           <select id="fin_type">
-            <option value="entree" ${!existing || existing.type === "entree" ? "selected" : ""}>Entrée</option>
-            <option value="sortie" ${existing && existing.type === "sortie" ? "selected" : ""}>Sortie</option>
+            <option value="entree" ${!existing || existing.type === "entree" ? "selected" : ""}>Entrée / Recette</option>
+            <option value="sortie" ${existing && existing.type === "sortie" ? "selected" : ""}>Sortie / Dépense</option>
           </select>
         </div>
         <div class="form-group"><label>Montant (FCFA) *</label><input type="number" id="fin_montant" min="0" step="any" value="${existing ? Number(existing.montant || 0) : ""}" required></div>
@@ -2390,6 +3522,8 @@ function renderAnnonceRecipients() {
       </tr>
     `;
   }).join("") : `<tr><td colspan="4" style="text-align:center; color:var(--muted);">Aucun destinataire.</td></tr>`;
+
+  enhanceCollapsibleTable("annonceRecipientsBody", "Destinataires de l'annonce", `${filtered.length} parent(s)`);
 }
 
 function copyAnnonceMessage() {

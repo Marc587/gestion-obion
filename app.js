@@ -21,6 +21,29 @@ const BACKUP_KEY = "obion_erp_backup_v1";
 const SESSION_KEY = "obion_erp_session_v1";
 const BRANCHES = ["Oisillon", "Meute", "Troupe", "Chemin", "Route"];
 
+const ACTIVITY_CATEGORIES = [
+  { id: "camp", label: "Camps", badge: "badge-amber" },
+  { id: "sortie", label: "Sorties", badge: "badge-blue" },
+  { id: "educative", label: "Activités éducatives", badge: "badge-green" },
+  { id: "spirituelle", label: "Activités spirituelles", badge: "badge-purple" }
+];
+
+const PASTORAL_OPINION_TYPES = [
+  { id: "info_consultee", label: "Information consultée", badge: "badge-blue" },
+  { id: "favorable", label: "Avis favorable", badge: "badge-green" },
+  { id: "favorable_obs", label: "Avis favorable avec observations", badge: "badge-amber" },
+  { id: "complement_demande", label: "Informations complémentaires demandées", badge: "badge-amber" },
+  { id: "defavorable", label: "Avis défavorable", badge: "badge-red" }
+];
+
+const OFFICIAL_AUTH_STATUSES = [
+  { id: "non_necessaire", label: "Non nécessaire", badge: "badge-gray" },
+  { id: "a_demander", label: "À demander", badge: "badge-amber" },
+  { id: "en_attente", label: "En attente", badge: "badge-blue" },
+  { id: "accord_obtenu", label: "Accord obtenu", badge: "badge-green" },
+  { id: "refuse", label: "Refusé", badge: "badge-red" }
+];
+
 function cloneSafe(obj) {
   try {
     if (typeof structuredClone === "function") return structuredClone(obj);
@@ -39,6 +62,7 @@ const defaultData = {
   dons: [],
   materiel: [],
   auditLog: [],
+  aumonierNotifications: [],
   cotisationsCustom: [],
   cotisationPayments: {},
   activityPayments: {},
@@ -46,6 +70,7 @@ const defaultData = {
   settings: {
     cg_nom: "Chef de Groupe Obion",
     cg_tel: "",
+    aumonier_nom: "Aumônier du Groupe Obion",
     paroisse: "Paroisse St Bernard d'Adiopodoumé",
     wave_url: "",
     logo_app: "logo-app.jpg",
@@ -60,7 +85,8 @@ const defaultData = {
     pins: {
       cg: "1111",
       financier: "2222",
-      cu: "3333"
+      cu: "3333",
+      aumonier: "4444"
     },
     prog: {
       Oisillon: "Découverte, Petit pas, Aile déployée",
@@ -72,17 +98,46 @@ const defaultData = {
   }
 };
 
+function inferActivityCategory(a) {
+  if (a.categorie && ["camp", "sortie", "educative", "spirituelle"].includes(a.categorie)) {
+    return a.categorie;
+  }
+  const txt = `${a.titre || ""} ${a.notes || ""}`.toLowerCase();
+  if (/\bcamp\b/.test(txt)) return "camp";
+  if (/\b(messe|pri[eè]re|c[eé]l[eé]bration|retraite|r[eé]collection|spirituel|aum[oô]n|adoration|confession)\b/.test(txt)) return "spirituelle";
+  if (/\b(sortie|excursion|visite|randonn[eé]e|p[eè]lerinage)\b/.test(txt)) return "sortie";
+  return "educative";
+}
+
+function normalizePastoralFields(item, defaultAuth = "non_necessaire") {
+  const avisList = Array.isArray(item.avisPastoraux) ? item.avisPastoraux : [];
+  return {
+    avisPastoraux: avisList,
+    avisStatut: item.avisStatut || (avisList.length ? avisList[0].statut : ""),
+    avisReexamenRequis: Boolean(item.avisReexamenRequis),
+    autorisationStatut: item.autorisationStatut || defaultAuth,
+    autorisationNote: (item.autorisationNote || "").trim(),
+    responsable: (item.responsable || item.superviseurs || "").trim(),
+    statutPlanification: item.statutPlanification || "planifiee"
+  };
+}
+
 function normalizeActivityDates(a) {
   const start = (a.date_debut || a.date || "").trim();
   const end = (a.date_fin || start || "").trim();
+  const categorie = inferActivityCategory(a);
+  const defaultAuth = (categorie === "sortie" || categorie === "camp") ? "a_demander" : "non_necessaire";
   return {
     ...a,
+    categorie,
     date: start,
     date_debut: start,
     date_fin: end && start && end < start ? start : end,
     heure_debut: (a.heure_debut || "").trim(),
     heure_fin: (a.heure_fin || "").trim(),
-    lieu: (a.lieu || "").trim()
+    lieu: (a.lieu || "").trim(),
+    notes: (a.notes || "").trim(),
+    ...normalizePastoralFields(a, defaultAuth)
   };
 }
 
@@ -93,13 +148,15 @@ function normalizeCampDates(c) {
   const end = (c.date_fin || (isoMatch && isoMatch[2] ? isoMatch[2] : start)).trim();
   return {
     ...c,
+    categorie: "camp",
     date_debut: start,
     date_fin: end && start && end < start ? start : end,
     heure_debut: (c.heure_debut || "").trim(),
     heure_fin: (c.heure_fin || "").trim(),
     dates: c.dates || (start ? (end && end !== start ? `Du ${start} au ${end}` : start) : ""),
     lieu: (c.lieu || "").trim(),
-    notes: (c.notes || "").trim()
+    notes: (c.notes || "").trim(),
+    ...normalizePastoralFields(c, "a_demander")
   };
 }
 
@@ -117,6 +174,7 @@ function normalizeDb(raw) {
     dons: Array.isArray(raw.dons) ? raw.dons : [],
     materiel: Array.isArray(raw.materiel) ? raw.materiel : [],
     auditLog: Array.isArray(raw.auditLog) ? raw.auditLog : [],
+    aumonierNotifications: Array.isArray(raw.aumonierNotifications) ? raw.aumonierNotifications : [],
     cotisationsCustom: Array.isArray(raw.cotisationsCustom) ? raw.cotisationsCustom : [],
     cotisationPayments: raw.cotisationPayments && typeof raw.cotisationPayments === "object" ? raw.cotisationPayments : {},
     activityPayments: raw.activityPayments && typeof raw.activityPayments === "object" ? raw.activityPayments : {},
@@ -172,6 +230,7 @@ let tableSortStates = {
   scouts: { key: "nom", dir: "asc" },
   finances: { key: "date", dir: "desc" }
 };
+let conflictOverridePending = false;
 
 function uid(prefix = "id") {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -565,8 +624,22 @@ function triggerPrintHtml(html) {
   window.print();
 }
 
-/* AUTHENTIFICATION & ACCÈS INDIVIDUEL CU / CUA / CU ASS. */
+/* ============================================================================
+   AUTHENTIFICATION & ACCÈS INDIVIDUEL CU / CUA / CU ASS. / AUMÔNIER
+   ============================================================================ */
+function ensureAumonierLoginOption() {
+  const sel = document.getElementById("loginRole");
+  if (!sel) return;
+  if (!Array.from(sel.options).some((o) => o.value === "aumonier")) {
+    const opt = document.createElement("option");
+    opt.value = "aumonier";
+    opt.textContent = "Aumônier (Garant pastoral)";
+    sel.appendChild(opt);
+  }
+}
+
 function toggleLoginBranch() {
+  ensureAumonierLoginOption();
   const role = document.getElementById("loginRole").value;
   document.getElementById("loginBranchGroup").style.display = role === "cu" ? "block" : "none";
 }
@@ -610,7 +683,8 @@ function handleLogin(e) {
       return;
     }
   } else {
-    const expectedPin = (db.settings.pins && db.settings.pins[role]) || (role === "cg" ? "1111" : "2222");
+    const defaults = { cg: "1111", financier: "2222", aumonier: "4444" };
+    const expectedPin = (db.settings.pins && db.settings.pins[role]) || defaults[role];
     if (pin !== expectedPin) {
       alert("Code PIN incorrect pour ce rôle.");
       return;
@@ -637,10 +711,22 @@ function handleLogout() {
 function isCG() { return currentUser && currentUser.role === "cg"; }
 function isFinancier() { return currentUser && currentUser.role === "financier"; }
 function isCU() { return currentUser && currentUser.role === "cu"; }
+function isAumonier() { return currentUser && currentUser.role === "aumonier"; }
 function canManageFinances() { return isCG() || isFinancier(); }
 function canManageStructure() { return isCG(); }
 
+function canCreateProgrammeItem() {
+  return isCG() || isAumonier();
+}
+
+function canEditProgrammeItem(item) {
+  if (isCG()) return true;
+  if (isAumonier()) return item && item.categorie === "spirituelle";
+  return false;
+}
+
 function getScopedScouts() {
+  if (isAumonier()) return [];
   if (isCU() && currentUser.branche) {
     return db.scouts.filter((s) => s.branche === currentUser.branche);
   }
@@ -648,6 +734,7 @@ function getScopedScouts() {
 }
 
 function getScopedChefs() {
+  if (isAumonier()) return [];
   if (isCU() && currentUser.branche) {
     return db.chefs.filter((c) => c.branche === currentUser.branche);
   }
@@ -662,6 +749,9 @@ function getScopedCamps() {
 }
 
 function getScopedProgramme() {
+  if (isAumonier()) {
+    return db.activites;
+  }
   if (isCU() && currentUser.branche) {
     return db.activites.filter((a) =>
       a.cible === "cu_only" ||
@@ -679,19 +769,25 @@ function showAppShell() {
   const roleLabels = {
     cg: "Chef de Groupe",
     financier: "Financier / Trésorier",
-    cu: currentUser.chefNom || "Chef d'Unité"
+    cu: currentUser.chefNom || "Chef d'Unité",
+    aumonier: db.settings.aumonier_nom || "Aumônier du Groupe"
   };
 
   document.getElementById("activeUserLabel").textContent =
     currentUser.role === "cg" ? (db.settings.cg_nom || "Chef de Groupe") : roleLabels[currentUser.role];
 
   document.getElementById("activeRoleBadge").textContent =
-    currentUser.role === "cu" ? (currentUser.chefFonction || "Chef d'Unité (CU)") : roleLabels[currentUser.role];
+    currentUser.role === "cu"
+      ? (currentUser.chefFonction || "Chef d'Unité (CU)")
+      : (isAumonier() ? "Aumônier (Pastoral)" : roleLabels[currentUser.role]);
 
   const scopeBadge = document.getElementById("activeScopeBadge");
   if (isCU()) {
     scopeBadge.textContent = `Branche : ${currentUser.branche}`;
     scopeBadge.className = "badge badge-amber";
+  } else if (isAumonier()) {
+    scopeBadge.textContent = `Pastoral · ${db.settings.paroisse || "Paroisse"}`;
+    scopeBadge.className = "badge badge-purple";
   } else {
     scopeBadge.textContent = "Périmètre : Groupe OBION";
     scopeBadge.className = "badge badge-blue";
@@ -704,15 +800,42 @@ function showAppShell() {
 
 function applyRoleVisibility() {
   const cuMode = isCU();
-  document.querySelector('[data-tab="finances"]').style.display = cuMode ? "none" : "inline-flex";
-  document.querySelector('[data-tab="parametres"]').style.display = isCG() ? "inline-flex" : "none";
-  document.getElementById("btnAddChef").style.display = canManageStructure() ? "inline-flex" : "none";
-  document.getElementById("btnAddActivite").style.display = canManageStructure() ? "inline-flex" : "none";
-  document.getElementById("btnAddCamp").style.display = canManageStructure() ? "inline-flex" : "none";
-  document.getElementById("btnQuickReceiptDash").style.display = canManageFinances() ? "inline-flex" : "none";
+  const aumMode = isAumonier();
+  const restrictedTabsForAumonier = ["effectifs", "presences", "finances", "materiel", "annonces", "parametres"];
+
+  document.querySelectorAll(".nav-tab").forEach((btn) => {
+    const t = btn.dataset.tab;
+    if (aumMode) {
+      btn.style.display = restrictedTabsForAumonier.includes(t) ? "none" : "inline-flex";
+    } else if (t === "finances") {
+      btn.style.display = cuMode ? "none" : "inline-flex";
+    } else if (t === "parametres") {
+      btn.style.display = isCG() ? "inline-flex" : "none";
+    } else {
+      btn.style.display = "inline-flex";
+    }
+  });
+
+  const btnAddChef = document.getElementById("btnAddChef");
+  if (btnAddChef) btnAddChef.style.display = canManageStructure() ? "inline-flex" : "none";
+
+  const btnAddAct = document.getElementById("btnAddActivite");
+  if (btnAddAct) {
+    btnAddAct.style.display = canCreateProgrammeItem() ? "inline-flex" : "none";
+    btnAddAct.textContent = aumMode ? "+ Activité spirituelle" : "+ Ajouter une activité";
+  }
+
+  const btnAddCamp = document.getElementById("btnAddCamp");
+  if (btnAddCamp) btnAddCamp.style.display = canManageStructure() ? "inline-flex" : "none";
+
+  const btnQuickReceipt = document.getElementById("btnQuickReceiptDash");
+  if (btnQuickReceipt) btnQuickReceipt.style.display = canManageFinances() ? "inline-flex" : "none";
 
   if (cuMode && (currentActiveTab === "finances" || currentActiveTab === "parametres")) {
     currentActiveTab = "dashboard";
+  }
+  if (aumMode && restrictedTabsForAumonier.includes(currentActiveTab)) {
+    currentActiveTab = "programme";
   }
 }
 
@@ -731,24 +854,27 @@ function initDefaultControls() {
   const pedagoBranche = document.getElementById("pedagoBrancheSelect");
 
   if (isCU() && currentUser.branche) {
-    appelBranche.value = currentUser.branche;
-    appelBranche.disabled = true;
-    filterBranche.value = currentUser.branche;
-    filterBranche.disabled = true;
-    pedagoBranche.value = currentUser.branche;
-    pedagoBranche.disabled = true;
+    if (appelBranche) { appelBranche.value = currentUser.branche; appelBranche.disabled = true; }
+    if (filterBranche) { filterBranche.value = currentUser.branche; filterBranche.disabled = true; }
+    if (pedagoBranche) { pedagoBranche.value = currentUser.branche; pedagoBranche.disabled = true; }
   } else {
-    appelBranche.disabled = false;
-    filterBranche.disabled = false;
-    pedagoBranche.disabled = false;
+    if (appelBranche) appelBranche.disabled = false;
+    if (filterBranche) filterBranche.disabled = false;
+    if (pedagoBranche) pedagoBranche.disabled = false;
   }
 
-  applyAnnonceTemplate();
+  if (!isAumonier()) {
+    applyAnnonceTemplate();
+  }
 }
 
 function switchTab(tabName) {
+  const restrictedTabsForAumonier = ["effectifs", "presences", "finances", "materiel", "annonces", "parametres"];
   if (isCU() && (tabName === "finances" || tabName === "parametres")) {
     tabName = "dashboard";
+  }
+  if (isAumonier() && restrictedTabsForAumonier.includes(tabName)) {
+    tabName = "programme";
   }
   currentActiveTab = tabName;
   document.querySelectorAll(".nav-tab").forEach((btn) => {
@@ -765,18 +891,21 @@ function renderAllViews() {
   injectSmartUiStyles();
   applyRoleVisibility();
   renderDashboard();
-  renderTenueMatriculeSummary();
-  renderEffectifs();
-  renderQuickAppel();
-  renderPresencesHistory();
   renderProgrammeAnnuel();
   renderCamps();
   renderPedagogie();
-  renderMateriel();
+
+  if (!isAumonier()) {
+    renderTenueMatriculeSummary();
+    renderEffectifs();
+    renderQuickAppel();
+    renderPresencesHistory();
+    renderMateriel();
+    renderAnnonceRecipients();
+  }
   if (canManageFinances()) {
     renderFinances();
   }
-  renderAnnonceRecipients();
   if (isCG()) {
     renderSettingsInputs();
   }
@@ -793,6 +922,59 @@ function computeGenderStats(list) {
 
 /* 1. TABLEAU DE BORD, ALERTES & RÉCAPITULATIF TENUE / MATRICULE */
 function renderDashboard() {
+  if (isAumonier()) {
+    const allItems = getProgrammeAnnuelItems("all", "all");
+    const spiCount = allItems.filter((x) => x.categorie === "spirituelle").length;
+    const pendingAvis = allItems.filter((x) => x.categorie !== "spirituelle" && (!x.avisStatut || x.avisReexamenRequis)).length;
+    const unreadNotifs = (db.aumonierNotifications || []).filter((n) => !n.lu).length;
+
+    document.getElementById("dashKpiGrid").innerHTML = `
+      <div class="kpi-box">
+        <div class="kpi-label">Activités au programme</div>
+        <div class="kpi-value">${allItems.length}</div>
+        <div class="kpi-sub">Dont ${spiCount} activité(s) spirituelle(s)</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">Avis pastoraux à rendre / réexaminer</div>
+        <div class="kpi-value" style="color:var(--warning);">${pendingAvis}</div>
+        <div class="kpi-sub">Camps, sorties et activités du groupe</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">Notifications non lues</div>
+        <div class="kpi-value" style="color:var(--accent);">${unreadNotifs}</div>
+        <div class="kpi-sub">Créations, reports et modifications</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">Paroisse de rattachement</div>
+        <div class="kpi-value" style="font-size:1rem;">${escapeHtml(db.settings.paroisse || "Paroisse")}</div>
+        <div class="kpi-sub">Espace pastoral Aumônier</div>
+      </div>
+    `;
+
+    const catCounts = ACTIVITY_CATEGORIES.map((c) => {
+      const cnt = allItems.filter((x) => x.categorie === c.id).length;
+      const avisOk = allItems.filter((x) => x.categorie === c.id && (x.avisStatut === "favorable" || x.avisStatut === "favorable_obs")).length;
+      return `
+        <tr>
+          <td><strong>${escapeHtml(c.label)}</strong></td>
+          <td>${cnt}</td>
+          <td>${avisOk}</td>
+          <td>-</td>
+          <td>-</td>
+        </tr>
+      `;
+    }).join("");
+    document.getElementById("dashGenderTableBody").innerHTML = catCounts;
+
+    document.getElementById("dashAlertsContainer").innerHTML = `
+      <div class="alert-item info">
+        <span>🕊️ <strong>${pendingAvis}</strong> activité(s) en attente d'avis pastoral ou modifiée(s) depuis votre dernier avis.</span>
+        <button type="button" class="btn btn-sm btn-success" onclick="switchTab('programme')">Ouvrir le Programme annuel</button>
+      </div>
+    `;
+    return;
+  }
+
   const scouts = getScopedScouts();
   const chefs = getScopedChefs();
   const sStats = computeGenderStats(scouts);
@@ -847,10 +1029,12 @@ function renderDashboard() {
   const noPhone = scouts.filter((s) => !s.parent_tel || !s.parent_tel.trim());
   const noTenue = scouts.filter((s) => !s.tenue_complete);
   const noMatricule = scouts.filter((s) => !s.matricule || !s.matricule.trim());
+  const unreadNotifs = (db.aumonierNotifications || []).filter((n) => !n.lu).length;
 
   if (noPhone.length) alerts.push(`<div class="alert-item"><span>📱 <strong>${noPhone.length}</strong> jeune(s) sans numéro parent.</span><button type="button" class="btn btn-sm btn-secondary" onclick="switchTab('effectifs')">Compléter</button></div>`);
   if (noTenue.length) alerts.push(`<div class="alert-item info"><span>⚜️ <strong>${noTenue.length}</strong> jeune(s) sans tenue scoute.</span></div>`);
   if (noMatricule.length) alerts.push(`<div class="alert-item danger"><span>🆔 <strong>${noMatricule.length}</strong> jeune(s) sans matricule enregistré.</span></div>`);
+  if (isCG() && unreadNotifs) alerts.push(`<div class="alert-item info"><span>🕊️ <strong>${unreadNotifs}</strong> notification(s) / échange(s) pastoral(aux) avec l'Aumônier.</span><button type="button" class="btn btn-sm btn-secondary" onclick="switchTab('programme')">Consulter</button></div>`);
 
   document.getElementById("dashAlertsContainer").innerHTML = alerts.length
     ? alerts.join("")
@@ -914,6 +1098,7 @@ function toggleScoutsSort() {
 }
 
 function renderEffectifs() {
+  if (isAumonier()) return;
   const filterBr = document.getElementById("filterScoutBranche").value;
   const query = (document.getElementById("searchScoutInput").value || "").trim().toLowerCase();
 
@@ -1019,6 +1204,7 @@ function renderEffectifs() {
 }
 
 function openScoutModal(scoutId = null) {
+  if (isAumonier()) return;
   const existing = scoutId ? db.scouts.find((s) => s.id === scoutId) : null;
   const defaultBr = isCU() && currentUser.branche ? currentUser.branche : (existing ? existing.branche : "Meute");
 
@@ -1076,6 +1262,7 @@ function openScoutModal(scoutId = null) {
 
 async function saveScout(e, id) {
   e.preventDefault();
+  if (isAumonier()) return;
   const brancheVal = isCU() && currentUser.branche ? currentUser.branche : document.getElementById("sc_branche").value;
   const matricule = document.getElementById("sc_matricule").value.trim();
   const cotAnn = document.getElementById("sc_cot_annuelle").value;
@@ -1190,6 +1377,7 @@ async function deleteChef(id) {
 
 /* 3. APPELS, MESSAGES AUTO & IMPRESSION AVEC LOGOS GAUCHE/DROITE + CACHET */
 function renderQuickAppel() {
+  if (isAumonier()) return;
   const br = document.getElementById("appelBrancheSelect").value;
   const list = db.scouts.filter((s) => br === "Toutes" || s.branche === br);
   const container = document.getElementById("quickAppelList");
@@ -1256,6 +1444,7 @@ function buildAppelMessages({ date, branche, theme, presentScouts, absentScouts 
 }
 
 async function saveQuickAppel() {
+  if (isAumonier()) return;
   const br = document.getElementById("appelBrancheSelect").value;
   const date = document.getElementById("appelDateInput").value || new Date().toISOString().slice(0, 10);
   const theme = document.getElementById("appelThemeInput").value.trim() || "Réunion d'unité";
@@ -1327,6 +1516,7 @@ function printCurrentAppelSheet() {
 }
 
 function renderPresencesHistory() {
+  if (isAumonier()) return;
   const tbody = document.getElementById("presencesHistoryBody");
   const list = isCU() && currentUser.branche
     ? db.presences.filter((p) => p.branche === currentUser.branche || p.branche === "Toutes")
@@ -1381,8 +1571,20 @@ async function deletePresence(id) {
 }
 
 /* ============================================================================
-   4. CALENDRIER INTELLIGENT, ACTIVITÉS MULTI-JOURS & PROGRAMME ANNUEL
+   4. CALENDRIER INTELLIGENT, 4 CATÉGORIES, CONFLITS, AVIS PASTORAL & AUTORISATIONS
    ============================================================================ */
+function getCategoryMeta(catId) {
+  return ACTIVITY_CATEGORIES.find((c) => c.id === catId) || ACTIVITY_CATEGORIES[2];
+}
+
+function getPastoralOpinionMeta(statutId) {
+  return PASTORAL_OPINION_TYPES.find((p) => p.id === statutId) || null;
+}
+
+function getOfficialAuthMeta(statutId) {
+  return OFFICIAL_AUTH_STATUSES.find((a) => a.id === statutId) || OFFICIAL_AUTH_STATUSES[0];
+}
+
 function formatActivityPeriod(item) {
   const start = item.date_debut || item.date || "";
   const end = item.date_fin || start;
@@ -1395,6 +1597,9 @@ function formatActivityPeriod(item) {
 }
 
 function getActivityChronoStatus(item) {
+  if (item.statutPlanification === "annulee") {
+    return { code: "cancelled", label: "Annulée", badge: "badge-red" };
+  }
   const today = new Date().toISOString().slice(0, 10);
   const start = item.date_debut || item.date || "";
   const end = item.date_fin || start;
@@ -1404,7 +1609,7 @@ function getActivityChronoStatus(item) {
   return { code: "upcoming", label: "À venir", badge: "badge-blue" };
 }
 
-function getProgrammeAnnuelItems(cibleFilter = "all") {
+function getProgrammeAnnuelItems(cibleFilter = "all", categoryFilter = "all") {
   const activites = getScopedProgramme()
     .filter((a) => cibleFilter === "all" || a.cible === cibleFilter)
     .map((a) => {
@@ -1412,31 +1617,28 @@ function getProgrammeAnnuelItems(cibleFilter = "all") {
       return {
         ...norm,
         typeItem: "activite",
-        lieu: norm.lieu || "",
-        notes: norm.notes || ""
+        store: "activites"
       };
     });
 
   const camps = getScopedCamps().map((c) => {
     const norm = normalizeCampDates(c);
     return {
+      ...norm,
       id: norm.id,
       typeItem: "camp",
+      store: "camps",
+      categorie: "camp",
       titre: norm.nom,
-      date: norm.date_debut || "",
-      date_debut: norm.date_debut || "",
-      date_fin: norm.date_fin || norm.date_debut || "",
-      heure_debut: norm.heure_debut || "",
-      heure_fin: norm.heure_fin || "",
-      branche: norm.branche || "",
       tarif: Number(norm.frais || 0),
-      lieu: norm.lieu || "",
-      notes: norm.notes || (norm.superviseurs ? `Supervision : ${norm.superviseurs}` : ""),
       campType: norm.type || "groupe"
     };
   });
 
-  const combined = [...activites, ...camps];
+  const combined = [...activites, ...camps].filter((it) =>
+    categoryFilter === "all" || it.categorie === categoryFilter
+  );
+
   combined.sort((a, b) => {
     const da = a.date_debut || "9999-12-31";
     const dbDate = b.date_debut || "9999-12-31";
@@ -1446,6 +1648,480 @@ function getProgrammeAnnuelItems(cibleFilter = "all") {
   return combined;
 }
 
+/* --- DÉTECTION DES CONFLITS DE PROGRAMMATION & DATES ALTERNATIVES --- */
+function getItemConcernedBranches(item) {
+  if (item.cible === "cg_only" || item.cible === "cu_only") {
+    return item.branche ? [item.branche] : [];
+  }
+  if (item.branche && BRANCHES.includes(item.branche)) {
+    return [item.branche];
+  }
+  return [...BRANCHES];
+}
+
+function getItemParticipantIds(item) {
+  const branches = getItemConcernedBranches(item);
+  if (!branches.length) return [];
+  return db.scouts.filter((s) => branches.includes(s.branche)).map((s) => s.id);
+}
+
+function addDaysToIso(isoDate, days) {
+  const parts = isoDate.split("-").map(Number);
+  const d = new Date(Date.UTC(parts[0], (parts[1] || 1) - 1, parts[2] || 1));
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function suggestAlternativeDates(candidate, allExisting) {
+  const start = candidate.date_debut;
+  const end = candidate.date_fin || start;
+  const partsS = start.split("-").map(Number);
+  const partsE = end.split("-").map(Number);
+  const durationDays = Math.max(0, Math.round((Date.UTC(partsE[0], partsE[1] - 1, partsE[2]) - Date.UTC(partsS[0], partsS[1] - 1, partsS[2])) / 86400000));
+
+  const suggestions = [];
+  for (let offset = 1; offset <= 35 && suggestions.length < 3; offset++) {
+    const altStart = addDaysToIso(start, offset);
+    const altEnd = addDaysToIso(altStart, durationDays);
+    const probe = { ...candidate, date_debut: altStart, date_fin: altEnd };
+    const conflicts = detectScheduleConflicts(probe, allExisting);
+    if (!conflicts.length) {
+      suggestions.push({ date_debut: altStart, date_fin: altEnd });
+    }
+  }
+  return suggestions;
+}
+
+function detectScheduleConflicts(candidate, existingItems = null) {
+  if (candidate.statutPlanification === "annulee") return [];
+  const items = existingItems || getProgrammeAnnuelItems("all", "all");
+  const cStart = candidate.date_debut;
+  const cEnd = candidate.date_fin || cStart;
+  if (!cStart) return [];
+
+  const candBranches = getItemConcernedBranches(candidate);
+  const candScouts = new Set(getItemParticipantIds(candidate));
+  const conflicts = [];
+
+  items.forEach((other) => {
+    if (other.id === candidate.id || other.statutPlanification === "annulee") return;
+    const oStart = other.date_debut || other.date;
+    const oEnd = other.date_fin || oStart;
+    if (!oStart) return;
+
+    const overlaps = cStart <= oEnd && cEnd >= oStart;
+    if (!overlaps) return;
+
+    const otherBranches = getItemConcernedBranches(other);
+    const sharedBranches = candBranches.filter((b) => otherBranches.includes(b));
+    const otherScouts = getItemParticipantIds(other);
+    const sharedScoutsCount = otherScouts.filter((id) => candScouts.has(id)).length;
+
+    if (sharedBranches.length === 0 && sharedScoutsCount === 0) return;
+
+    const overlapStart = cStart > oStart ? cStart : oStart;
+    const overlapEnd = cEnd < oEnd ? cEnd : oEnd;
+    conflicts.push({
+      other,
+      sharedBranches,
+      sharedScoutsCount,
+      overlapPeriod: overlapStart === overlapEnd ? overlapStart : `Du ${overlapStart} au ${overlapEnd}`
+    });
+  });
+
+  return conflicts;
+}
+
+function renderConflictAlertHtml(conflicts, suggestions) {
+  const rows = conflicts.map((c) => `
+    <li style="margin-bottom:6px;">
+      <strong>${escapeHtml(c.other.titre)}</strong> (${escapeHtml(getCategoryMeta(c.other.categorie).label)})<br>
+      <span style="font-size:0.82rem;">
+        • Période en conflit : <strong>${escapeHtml(c.overlapPeriod)}</strong><br>
+        • Branches concernées : <strong>${escapeHtml(c.sharedBranches.join(", ") || "Groupe entier")}</strong>
+        ${c.sharedScoutsCount ? ` (${c.sharedScoutsCount} jeune(s) en commun)` : ""}
+      </span>
+    </li>
+  `).join("");
+
+  const suggHtml = suggestions.length
+    ? `<div style="margin-top:8px;">
+        <strong>Dates alternatives sans conflit :</strong>
+        <div class="actions-row" style="margin-top:4px;">
+          ${suggestions.map((s) => {
+            const lbl = s.date_debut === s.date_fin ? s.date_debut : `${s.date_debut} → ${s.date_fin}`;
+            return `<button type="button" class="btn btn-sm btn-secondary" onclick="applySuggestedDates('${s.date_debut}', '${s.date_fin}')">📅 ${escapeHtml(lbl)}</button>`;
+          }).join("")}
+        </div>
+      </div>`
+    : "";
+
+  const derogationHtml = isCG()
+    ? `<div style="margin-top:10px; padding-top:8px; border-top:1px dashed #dc2626;">
+        <label style="display:flex; align-items:center; gap:6px; font-weight:700; color:#991b1b; cursor:pointer;">
+          <input type="checkbox" id="act_conflict_override_chk" onchange="toggleConflictOverrideField()">
+          Accorder une dérogation exceptionnelle (Chef de Groupe)
+        </label>
+        <div id="act_conflict_reason_wrap" style="display:none; margin-top:6px;">
+          <input type="text" id="act_conflict_reason" placeholder="Justification obligatoire de la dérogation...">
+        </div>
+      </div>`
+    : `<div style="margin-top:8px; font-size:0.82rem; color:#991b1b;">Seul le Chef de Groupe peut accorder une dérogation exceptionnelle.</div>`;
+
+  return `
+    <div style="background:#fef2f2; border:1px solid #dc2626; color:#7f1d1d; padding:12px; border-radius:8px; margin:10px 0;">
+      <div style="font-weight:800; margin-bottom:6px;">⚠️ Conflit de programmation détecté (enregistrement bloqué par défaut)</div>
+      <ul style="margin:0 0 6px 18px; padding:0;">${rows}</ul>
+      ${suggHtml}
+      ${derogationHtml}
+    </div>
+  `;
+}
+
+function applySuggestedDates(start, end) {
+  const sEl = document.getElementById("act_date_debut") || document.getElementById("cp_date_debut");
+  const eEl = document.getElementById("act_date_fin") || document.getElementById("cp_date_fin");
+  const modeEl = document.getElementById("act_duration_mode");
+  if (modeEl) modeEl.value = end > start ? "multi" : "single";
+  if (sEl) sEl.value = start;
+  if (eEl) eEl.value = end;
+  const box = document.getElementById("scheduleConflictAlertBox");
+  if (box) box.innerHTML = `<div style="background:#f0fdf4; border:1px solid #16a34a; color:#166534; padding:8px; border-radius:6px; margin:8px 0;">✅ Dates alternatives appliquées (${escapeHtml(start)}). Clique sur Enregistrer pour valider.</div>`;
+}
+
+function toggleConflictOverrideField() {
+  const chk = document.getElementById("act_conflict_override_chk");
+  const wrap = document.getElementById("act_conflict_reason_wrap");
+  if (wrap) wrap.style.display = chk && chk.checked ? "block" : "none";
+}
+
+/* --- NOTIFICATIONS AUMÔNIER & ÉCHANGES --- */
+function pushAumonierNotification({ activityId, activityTitle, category, eventType, summary, details = "" }) {
+  if (!Array.isArray(db.aumonierNotifications)) db.aumonierNotifications = [];
+  const auteur = currentUser
+    ? `${currentUser.role.toUpperCase()}${currentUser.branche ? " (" + currentUser.branche + ")" : ""}`
+    : "Système";
+
+  db.aumonierNotifications.unshift({
+    id: uid("notif"),
+    date: new Date().toLocaleString("fr-FR"),
+    auteur,
+    activityId,
+    activityTitle,
+    category,
+    eventType,
+    summary,
+    details,
+    lu: false
+  });
+  db.aumonierNotifications = db.aumonierNotifications.slice(0, 200);
+}
+
+function checkAndNotifyAumonierOnChange(prevItem, nextItem, isCreation) {
+  const catLabel = getCategoryMeta(nextItem.categorie).label;
+  const shouldNotifyCreation =
+    nextItem.categorie === "camp" ||
+    nextItem.categorie === "sortie" ||
+    !nextItem.branche ||
+    nextItem.cible === "tous_chefs" ||
+    nextItem.categorie === "spirituelle";
+
+  if (isCreation) {
+    if (shouldNotifyCreation) {
+      pushAumonierNotification({
+        activityId: nextItem.id,
+        activityTitle: nextItem.titre,
+        category: catLabel,
+        eventType: "Création",
+        summary: `Nouvelle activité (${catLabel}) : ${nextItem.titre}`,
+        details: `Période : ${formatActivityPeriod(nextItem)} · Lieu : ${nextItem.lieu || "Non précisé"} · Branches : ${nextItem.branche || "Groupe"}`
+      });
+    }
+    return;
+  }
+
+  if (!prevItem) return;
+  const changes = [];
+  if ((prevItem.date_debut || prevItem.date) !== nextItem.date_debut || (prevItem.date_fin || prevItem.date) !== nextItem.date_fin) {
+    changes.push(`Dates modifiées (${formatActivityPeriod(prevItem)} → ${formatActivityPeriod(nextItem)})`);
+  }
+  if ((prevItem.lieu || "") !== (nextItem.lieu || "")) {
+    changes.push(`Lieu modifié (${prevItem.lieu || "-"} → ${nextItem.lieu || "-"})`);
+  }
+  if ((prevItem.branche || "Groupe") !== (nextItem.branche || "Groupe")) {
+    changes.push(`Branches modifiées (${prevItem.branche || "Groupe"} → ${nextItem.branche || "Groupe"})`);
+  }
+  if (prevItem.statutPlanification !== "annulee" && nextItem.statutPlanification === "annulee") {
+    changes.push("Activité annulée");
+  }
+
+  if (changes.length > 0) {
+    if (nextItem.avisStatut) {
+      nextItem.avisReexamenRequis = true;
+    }
+    pushAumonierNotification({
+      activityId: nextItem.id,
+      activityTitle: nextItem.titre,
+      category: catLabel,
+      eventType: nextItem.statutPlanification === "annulee" ? "Annulation" : "Modification / Report",
+      summary: `Mise à jour sur « ${nextItem.titre} »`,
+      details: changes.join(" | ") + (nextItem.avisStatut ? " — Réexamen de l'avis pastoral requis." : "")
+    });
+  }
+}
+
+async function markAllAumonierNotificationsRead() {
+  db.aumonierNotifications = (db.aumonierNotifications || []).map((n) => ({ ...n, lu: true }));
+  await persistDb("Lecture notifications Aumônier", "Marquées comme lues");
+}
+
+function renderAumonierNotificationCenter() {
+  if (!isAumonier() && !isCG()) return "";
+  const notifs = db.aumonierNotifications || [];
+  const unread = notifs.filter((n) => !n.lu).length;
+  const isOpen = Boolean(collapsibleStates["aumonierNotifPanel"]);
+
+  return `
+    <div class="obion-collapsible-wrap" style="margin-bottom:14px; border-color:#c4b5fd;">
+      <button type="button" class="obion-collapsible-header ${isOpen ? "is-open" : ""}" style="background:#f5f3ff;" onclick="toggleCollapsibleSection('aumonierNotifPanel')">
+        <span>🕊️ Journal des notifications & échanges pastoraux (${notifs.length} · <strong style="color:#6d28d9;">${unread} non lue(s)</strong>)</span>
+        <span style="font-size:0.78rem; color:#64748b;">${isOpen ? "Replier" : "Afficher"}</span>
+      </button>
+      <div class="obion-collapsible-body" style="display:${isOpen ? "block" : "none"};">
+        <div class="actions-row" style="margin-bottom:8px;">
+          ${unread ? `<button type="button" class="btn btn-sm btn-secondary" onclick="markAllAumonierNotificationsRead()">Tout marquer comme lu</button>` : ""}
+        </div>
+        ${notifs.length ? notifs.slice(0, 25).map((n) => `
+          <div style="padding:8px 10px; border:1px solid ${n.lu ? "#e2e8f0" : "#8b5cf6"}; background:${n.lu ? "#fff" : "#faf5ff"}; border-radius:6px; margin-bottom:6px; font-size:0.84rem;">
+            <div style="display:flex; justify-content:space-between; gap:8px;">
+              <strong>[${escapeHtml(n.eventType)}] ${escapeHtml(n.summary)}</strong>
+              <small style="color:#64748b;">${escapeHtml(n.date)} · ${escapeHtml(n.auteur)}</small>
+            </div>
+            ${n.details ? `<div style="color:#334155; margin-top:3px;">${escapeHtml(n.details)}</div>` : ""}
+          </div>
+        `).join("") : `<p style="color:var(--muted); font-size:0.85rem;">Aucune notification enregistrée.</p>`}
+      </div>
+    </div>
+  `;
+}
+
+/* --- AVIS PASTORAL & SUIVI SÉPARÉ DES AUTORISATIONS OFFICIELLES --- */
+function findProgrammeItemAnyStore(itemId) {
+  const act = db.activites.find((a) => a.id === itemId);
+  if (act) return { store: "activites", raw: normalizeActivityDates(act) };
+  const camp = db.camps.find((c) => c.id === itemId);
+  if (camp) return { store: "camps", raw: normalizeCampDates(camp) };
+  return null;
+}
+
+function updateProgrammeItemInStore(store, itemId, updaterFn) {
+  if (store === "activites") {
+    db.activites = db.activites.map((a) => (a.id === itemId ? updaterFn(normalizeActivityDates(a)) : a));
+  } else if (store === "camps") {
+    db.camps = db.camps.map((c) => (c.id === itemId ? updaterFn(normalizeCampDates(c)) : c));
+  }
+}
+
+function openPastoralModal(itemId) {
+  if (!isAumonier() && !isCG()) return;
+  const found = findProgrammeItemAnyStore(itemId);
+  if (!found) return;
+  const item = found.raw;
+  const title = item.titre || item.nom || "Activité";
+  const catMeta = getCategoryMeta(item.categorie);
+  const authMeta = getOfficialAuthMeta(item.autorisationStatut);
+
+  const historyHtml = (item.avisPastoraux && item.avisPastoraux.length)
+    ? item.avisPastoraux.map((av) => {
+        const meta = getPastoralOpinionMeta(av.statut);
+        return `
+          <div style="border:1px solid #cbd5e1; border-radius:8px; padding:8px 10px; margin-bottom:8px; background:#f8fafc;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+              <span class="badge ${meta ? meta.badge : "badge-blue"}">${escapeHtml(meta ? meta.label : av.statut)}</span>
+              <small style="color:#475569;">Par <strong>${escapeHtml(av.auteur)}</strong> le ${escapeHtml(av.date)}</small>
+            </div>
+            <p style="margin:6px 0 0; font-size:0.86rem;">${escapeHtml(av.commentaire || "Aucune observation écrite.")}</p>
+            ${av.reponseCG ? `
+              <div style="margin-top:6px; padding:6px 8px; background:#ecfdf5; border-left:3px solid #16a34a; font-size:0.83rem;">
+                <strong>Réponse du Chef de Groupe (${escapeHtml(av.reponseCGDate || "")}) :</strong> ${escapeHtml(av.reponseCG)}
+              </div>
+            ` : ""}
+          </div>
+        `;
+      }).join("")
+    : `<p style="color:var(--muted); font-size:0.84rem;">Aucun avis pastoral enregistré pour le moment.</p>`;
+
+  const aumonierFormHtml = isAumonier() ? `
+    <form onsubmit="savePastoralOpinion(event, '${item.id}')" style="margin-top:10px; padding:10px; border:1px solid #c4b5fd; border-radius:8px; background:#faf5ff;">
+      <div style="font-weight:700; color:#5b21b6; margin-bottom:8px;">🕊️ Rédiger / Réexaminer l'avis pastoral</div>
+      <div class="form-group">
+        <label>Décision / Avis pastoral *</label>
+        <select id="past_statut">
+          ${PASTORAL_OPINION_TYPES.map((p) => `<option value="${p.id}" ${item.avisStatut === p.id ? "selected" : ""}>${escapeHtml(p.label)}</option>`).join("")}
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Observations & recommandations pastorales</label>
+        <textarea id="past_commentaire" placeholder="Préciser vos recommandations, accompagnement spirituel, points de vigilance..."></textarea>
+      </div>
+      <button type="submit" class="btn btn-success">Enregistrer l'avis pastoral</button>
+    </form>
+  ` : "";
+
+  const cgControlsHtml = isCG() ? `
+    <div style="margin-top:12px; padding:10px; border:1px solid #cbd5e1; border-radius:8px; background:#f8fafc;">
+      <div style="font-weight:700; margin-bottom:8px;">📋 Suivi officiel & Réponse du Chef de Groupe</div>
+      <form onsubmit="saveOfficialAuthorization(event, '${item.id}')" style="margin-bottom:10px;">
+        <div class="form-row">
+          <div class="form-group">
+            <label>Statut de l'autorisation officielle (distinct de l'avis pastoral)</label>
+            <select id="auth_officielle_statut">
+              ${OFFICIAL_AUTH_STATUSES.map((st) => `<option value="${st.id}" ${item.autorisationStatut === st.id ? "selected" : ""}>${escapeHtml(st.label)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Référence / Note d'autorisation</label>
+            <input type="text" id="auth_officielle_note" value="${escapeHtml(item.autorisationNote || "")}" placeholder="Ex: Accord Curé / District du...">
+          </div>
+        </div>
+        <button type="submit" class="btn btn-sm btn-secondary">Mettre à jour l'autorisation officielle</button>
+      </form>
+      ${(item.avisPastoraux && item.avisPastoraux.length) ? `
+        <form onsubmit="saveCgReplyToPastoral(event, '${item.id}')">
+          <div class="form-group">
+            <label>Répondre au dernier avis de l'Aumônier</label>
+            <input type="text" id="cg_pastoral_reply" value="${escapeHtml(item.avisPastoraux[0].reponseCG || "")}" placeholder="Votre réponse / suite donnée aux observations...">
+          </div>
+          <button type="submit" class="btn btn-sm btn-success">Envoyer la réponse à l'Aumônier</button>
+        </form>
+      ` : ""}
+    </div>
+  ` : "";
+
+  openModal(`Accompagnement pastoral & Autorisation — ${title}`, `
+    <div style="padding:8px 10px; background:#f1f5f9; border-radius:8px; margin-bottom:10px; font-size:0.85rem;">
+      <span class="badge ${catMeta.badge}">${escapeHtml(catMeta.label)}</span>
+      <span class="badge ${authMeta.badge}" style="margin-left:6px;">Autorisation : ${escapeHtml(authMeta.label)}</span>
+      ${item.avisReexamenRequis ? `<span class="badge badge-red" style="margin-left:6px;">Réexamen pastoral requis</span>` : ""}
+      <div style="margin-top:6px;">
+        <strong>Période :</strong> ${escapeHtml(formatActivityPeriod(item))} ·
+        <strong>Lieu :</strong> ${escapeHtml(item.lieu || "Non précisé")} ·
+        <strong>Branches :</strong> ${escapeHtml(item.branche || "Groupe entier")}
+      </div>
+      <div style="margin-top:4px; font-size:0.78rem; color:#475569;">
+        ℹ️ L'avis pastoral de l'Aumônier et l'autorisation officielle de sortie/camp font l'objet de deux suivis distincts.
+      </div>
+    </div>
+    ${aumonierFormHtml}
+    ${cgControlsHtml}
+    <div style="margin-top:14px;">
+      <strong>Historique des avis pastoraux (${(item.avisPastoraux || []).length})</strong>
+      <div style="margin-top:6px;">${historyHtml}</div>
+    </div>
+    <div class="actions-row" style="margin-top:12px;">
+      <button type="button" class="btn btn-secondary" onclick="closeModal()">Fermer</button>
+    </div>
+  `);
+}
+
+async function savePastoralOpinion(e, itemId) {
+  e.preventDefault();
+  if (!isAumonier()) return;
+  const found = findProgrammeItemAnyStore(itemId);
+  if (!found) return;
+
+  const statut = document.getElementById("past_statut").value;
+  const commentaire = document.getElementById("past_commentaire").value.trim();
+  const auteur = db.settings.aumonier_nom || "Aumônier du Groupe";
+  const dateStr = new Date().toLocaleString("fr-FR");
+  const opinionMeta = getPastoralOpinionMeta(statut);
+
+  const newEntry = {
+    id: uid("avis"),
+    date: dateStr,
+    auteur,
+    statut,
+    commentaire,
+    reponseCG: "",
+    reponseCGDate: ""
+  };
+
+  updateProgrammeItemInStore(found.store, itemId, (it) => ({
+    ...it,
+    avisPastoraux: [newEntry, ...(it.avisPastoraux || [])],
+    avisStatut: statut,
+    avisReexamenRequis: false
+  }));
+
+  const title = found.raw.titre || found.raw.nom || itemId;
+  pushAumonierNotification({
+    activityId: itemId,
+    activityTitle: title,
+    category: getCategoryMeta(found.raw.categorie).label,
+    eventType: "Avis pastoral",
+    summary: `${opinionMeta ? opinionMeta.label : statut} sur « ${title} »`,
+    details: commentaire || "Avis enregistré sans observation supplémentaire."
+  });
+
+  closeModal();
+  await persistDb("Avis pastoral Aumônier", `${title} — ${opinionMeta ? opinionMeta.label : statut}`);
+}
+
+async function saveOfficialAuthorization(e, itemId) {
+  e.preventDefault();
+  if (!isCG()) return;
+  const found = findProgrammeItemAnyStore(itemId);
+  if (!found) return;
+
+  const statut = document.getElementById("auth_officielle_statut").value;
+  const note = document.getElementById("auth_officielle_note").value.trim();
+
+  updateProgrammeItemInStore(found.store, itemId, (it) => ({
+    ...it,
+    autorisationStatut: statut,
+    autorisationNote: note
+  }));
+
+  const title = found.raw.titre || found.raw.nom || itemId;
+  closeModal();
+  await persistDb("Suivi autorisation officielle", `${title} → ${getOfficialAuthMeta(statut).label}`);
+}
+
+async function saveCgReplyToPastoral(e, itemId) {
+  e.preventDefault();
+  if (!isCG()) return;
+  const found = findProgrammeItemAnyStore(itemId);
+  if (!found) return;
+  const replyText = document.getElementById("cg_pastoral_reply").value.trim();
+  if (!replyText) return;
+
+  updateProgrammeItemInStore(found.store, itemId, (it) => {
+    const list = [...(it.avisPastoraux || [])];
+    if (list.length) {
+      list[0] = {
+        ...list[0],
+        reponseCG: replyText,
+        reponseCGDate: new Date().toLocaleString("fr-FR")
+      };
+    }
+    return { ...it, avisPastoraux: list };
+  });
+
+  const title = found.raw.titre || found.raw.nom || itemId;
+  pushAumonierNotification({
+    activityId: itemId,
+    activityTitle: title,
+    category: getCategoryMeta(found.raw.categorie).label,
+    eventType: "Réponse CG",
+    summary: `Réponse du Chef de Groupe sur « ${title} »`,
+    details: replyText
+  });
+
+  closeModal();
+  await persistDb("Réponse CG à l'Aumônier", `${title} : ${replyText}`);
+}
+
+/* --- VUES CALENDRIER (MENSUELLE, HEBDOMADAIRE, CHRONOLOGIQUE, ANNUELLE) --- */
 function setCalendarViewMode(mode) {
   calendarViewMode = mode;
   renderProgrammeAnnuel();
@@ -1496,6 +2172,13 @@ function renderSmartCalendarViews(items) {
   const monthNames = ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre"];
   const todayStr = new Date().toISOString().slice(0, 10);
 
+  const catPillColors = {
+    camp: "#fef3c7; color:#92400e;",
+    sortie: "#e0f2fe; color:#075985;",
+    educative: "#dcfce7; color:#166534;",
+    spirituelle: "#f3e8ff; color:#6b21a8;"
+  };
+
   const navHeader = `
     <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;">
       <div class="actions-row">
@@ -1518,7 +2201,7 @@ function renderSmartCalendarViews(items) {
   if (calendarViewMode === "month") {
     const firstDay = new Date(Date.UTC(yr, mo - 1, 1));
     const daysInMonth = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
-    const startWeekday = (firstDay.getUTCDay() + 6) % 7; // Lundi = 0
+    const startWeekday = (firstDay.getUTCDay() + 6) % 7;
     const dayLabels = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
 
     let cells = dayLabels.map((d) => `<div style="font-weight:700; text-align:center; padding:4px; background:#f1f5f9; border-radius:4px; font-size:0.78rem;">${d}</div>`).join("");
@@ -1529,10 +2212,10 @@ function renderSmartCalendarViews(items) {
       const dateStr = `${yr}-${String(mo).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
       const dayItems = items.filter((it) => it.date_debut && it.date_debut <= dateStr && (it.date_fin || it.date_debut) >= dateStr);
       const pills = dayItems.map((it) => {
-        const bg = it.typeItem === "camp" ? "#fef3c7; color:#92400e;" : "#dcfce7; color:#166534;";
-        const clickFn = canManageStructure()
+        const bg = catPillColors[it.categorie] || catPillColors.educative;
+        const clickFn = canEditProgrammeItem(it)
           ? (it.typeItem === "camp" ? `openCampModal('${it.id}')` : `openActiviteModal('${it.id}')`)
-          : "";
+          : ((isAumonier() || isCG()) ? `openPastoralModal('${it.id}')` : "");
         return `<span class="cal-pill" style="background:${bg}" onclick="${clickFn}" title="${escapeHtml(it.titre)} (${escapeHtml(formatActivityPeriod(it))})">${escapeHtml(it.titre)}</span>`;
       }).join("");
       cells += `
@@ -1560,7 +2243,7 @@ function renderSmartCalendarViews(items) {
         <div class="cal-cell ${dStr === todayStr ? "is-today" : ""}" style="min-height:110px;">
           <div style="font-weight:700; border-bottom:1px solid #e2e8f0; padding-bottom:3px; margin-bottom:4px;">${dStr}</div>
           ${dayItems.length ? dayItems.map((it) => `
-            <div style="padding:4px; margin-bottom:4px; border-radius:5px; background:${it.typeItem === "camp" ? "#fef3c7" : "#e0f2fe"}; font-size:0.75rem;">
+            <div style="padding:4px; margin-bottom:4px; border-radius:5px; background:${catPillColors[it.categorie] || "#e0f2fe"} font-size:0.75rem;">
               <strong>${escapeHtml(it.titre)}</strong><br>
               <span>${escapeHtml(it.lieu || "Lieu non précisé")}</span>
             </div>
@@ -1597,7 +2280,7 @@ function renderSmartCalendarViews(items) {
       <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:8px;">${monthCards}</div>
     `;
   } else {
-    const groups = { ongoing: [], upcoming: [], past: [] };
+    const groups = { ongoing: [], upcoming: [], past: [], cancelled: [] };
     items.forEach((it) => {
       const st = getActivityChronoStatus(it);
       groups[st.code].push(it);
@@ -1608,13 +2291,17 @@ function renderSmartCalendarViews(items) {
         ${list.length ? list.map((it) => `
           <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; padding:6px 8px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:4px; gap:8px;">
             <div>
+              <span class="badge ${getCategoryMeta(it.categorie).badge}">${escapeHtml(getCategoryMeta(it.categorie).label)}</span>
               <strong>${escapeHtml(it.titre)}</strong>
               <span class="badge badge-gray" style="margin-left:6px;">${escapeHtml(formatActivityPeriod(it))}</span>
               ${it.lieu ? `<span style="font-size:0.8rem; color:#475569; margin-left:6px;">📍 ${escapeHtml(it.lieu)}</span>` : ""}
             </div>
-            ${canManageStructure() ? `
-              <button type="button" class="btn btn-sm btn-secondary" onclick="${it.typeItem === "camp" ? `openCampModal('${it.id}')` : `openActiviteModal('${it.id}')`}">Reprogrammer</button>
-            ` : ""}
+            <div class="actions-row">
+              ${(isAumonier() || isCG()) ? `<button type="button" class="btn btn-sm btn-secondary" onclick="openPastoralModal('${it.id}')">🕊️ Avis / Suivi</button>` : ""}
+              ${canEditProgrammeItem(it) ? `
+                <button type="button" class="btn btn-sm btn-secondary" onclick="${it.typeItem === "camp" ? `openCampModal('${it.id}')` : `openActiviteModal('${it.id}')`}">Reprogrammer</button>
+              ` : ""}
+            </div>
           </div>
         `).join("") : `<div style="font-size:0.8rem; color:#94a3b8;">Aucun élément.</div>`}
       </div>
@@ -1623,6 +2310,7 @@ function renderSmartCalendarViews(items) {
       ${renderChronoBlock("En cours", groups.ongoing, "badge-green")}
       ${renderChronoBlock("À venir", groups.upcoming, "badge-blue")}
       ${renderChronoBlock("Passées", groups.past, "badge-gray")}
+      ${groups.cancelled.length ? renderChronoBlock("Annulées", groups.cancelled, "badge-red") : ""}
     `;
   }
 
@@ -1630,8 +2318,24 @@ function renderSmartCalendarViews(items) {
 }
 
 function renderProgrammeAnnuel() {
-  const cibleFilter = document.getElementById("filterActiviteCible").value;
-  const list = getProgrammeAnnuelItems(cibleFilter);
+  const cibleEl = document.getElementById("filterActiviteCible");
+  const cibleFilter = cibleEl ? cibleEl.value : "all";
+
+  if (cibleEl && !document.getElementById("filterActiviteCategorie")) {
+    const catSel = document.createElement("select");
+    catSel.id = "filterActiviteCategorie";
+    catSel.style.width = "auto";
+    catSel.style.marginLeft = "8px";
+    catSel.onchange = () => renderProgrammeAnnuel();
+    catSel.innerHTML = `
+      <option value="all">Toutes catégories (4)</option>
+      ${ACTIVITY_CATEGORIES.map((c) => `<option value="${c.id}">${escapeHtml(c.label)}</option>`).join("")}
+    `;
+    cibleEl.parentNode.insertBefore(catSel, cibleEl.nextSibling);
+  }
+
+  const categoryFilter = document.getElementById("filterActiviteCategorie")?.value || "all";
+  const list = getProgrammeAnnuelItems(cibleFilter, categoryFilter);
 
   const cibleBadges = {
     cg_only: `<span class="badge badge-purple">CG seul</span>`,
@@ -1641,24 +2345,33 @@ function renderProgrammeAnnuel() {
 
   const tbody = document.getElementById("activitesTableBody");
   const table = tbody ? tbody.closest("table") : null;
+
   if (table) {
+    let notifContainer = document.getElementById("aumonierNotifCenterContainer");
+    if (!notifContainer) {
+      notifContainer = document.createElement("div");
+      notifContainer.id = "aumonierNotifCenterContainer";
+      const anchor = document.getElementById("smartCalendarContainer") || document.getElementById("collapse_wrap_activitesTableBody") || table;
+      anchor.parentNode.insertBefore(notifContainer, anchor);
+    }
+    notifContainer.innerHTML = renderAumonierNotificationCenter();
+
     const theadRow = table.querySelector("thead tr");
     if (theadRow) {
       theadRow.innerHTML = `
         <th>Période / Dates</th>
-        <th>Nom / Intitulé</th>
-        <th>Lieu</th>
-        <th>Cible / Branche</th>
-        <th>Tarif</th>
-        <th>Notes / Observations</th>
+        <th>Catégorie & Intitulé</th>
+        <th>Lieu & Responsable</th>
+        <th>Cible / Branches</th>
+        <th>Avis Pastoral & Autorisation</th>
         <th>Actions</th>
       `;
     }
   }
 
   if (!list.length) {
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:var(--muted);">Aucune activité ni aucun camp au programme.</td></tr>`;
-    enhanceCollapsibleTable("activitesTableBody", "Liste des activités & camps", "0 élément");
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--muted);">Aucune activité ni aucun camp au programme.</td></tr>`;
+    enhanceCollapsibleTable("activitesTableBody", "Programme annuel (4 catégories)", "0 élément");
     renderSmartCalendarViews(list);
     return;
   }
@@ -1666,9 +2379,23 @@ function renderProgrammeAnnuel() {
   tbody.innerHTML = list.map((item) => {
     const isCamp = item.typeItem === "camp";
     const status = getActivityChronoStatus(item);
+    const catMeta = getCategoryMeta(item.categorie);
+    const opinionMeta = getPastoralOpinionMeta(item.avisStatut);
+    const authMeta = getOfficialAuthMeta(item.autorisationStatut);
+
     const cibleHtml = isCamp
       ? `<span class="badge badge-blue">Camp ${escapeHtml(item.campType)}</span>`
       : `${cibleBadges[item.cible] || escapeHtml(item.cible || "-")}`;
+
+    const avisBadgeHtml = opinionMeta
+      ? `<span class="badge ${opinionMeta.badge}">🕊️ ${escapeHtml(opinionMeta.label)}</span>`
+      : `<span class="badge badge-gray">🕊️ Avis en attente</span>`;
+
+    const reexamHtml = item.avisReexamenRequis
+      ? `<div style="margin-top:3px;"><span class="badge badge-red">⚠️ Modifiée — Réexamen requis</span></div>`
+      : "";
+
+    const authBadgeHtml = `<div style="margin-top:4px;"><span class="badge ${authMeta.badge}">📋 Autorisation : ${escapeHtml(authMeta.label)}</span></div>`;
 
     return `
       <tr>
@@ -1677,34 +2404,45 @@ function renderProgrammeAnnuel() {
           <span class="badge ${status.badge}">${escapeHtml(status.label)}</span>
         </td>
         <td>
+          <span class="badge ${catMeta.badge}">${escapeHtml(catMeta.label)}</span><br>
           <strong>${escapeHtml(item.titre || "-")}</strong>
-          ${isCamp ? `<span class="badge badge-amber">CAMP</span>` : ""}
+          ${Number(item.tarif || 0) > 0 ? `<br><small>Tarif : ${formatMoney(item.tarif)}</small>` : ""}
         </td>
-        <td>${escapeHtml(item.lieu || "-")}</td>
+        <td>
+          <div>📍 ${escapeHtml(item.lieu || "-")}</div>
+          ${item.responsable ? `<small style="color:#475569;">Resp. : ${escapeHtml(item.responsable)}</small>` : ""}
+          ${item.notes ? `<div style="font-size:0.78rem; color:var(--muted);">${escapeHtml(item.notes)}</div>` : ""}
+        </td>
         <td>
           ${cibleHtml}
-          ${item.branche ? `<span class="badge badge-blue">${escapeHtml(item.branche)}</span>` : ""}
+          ${item.branche ? `<span class="badge badge-blue">${escapeHtml(item.branche)}</span>` : `<span class="badge badge-gray">Groupe entier</span>`}
         </td>
-        <td>${Number(item.tarif || 0) > 0 ? formatMoney(item.tarif) : "Gratuit / Info"}</td>
-        <td>${escapeHtml(item.notes || "-")}</td>
         <td>
-          ${canManageStructure() ? (isCamp ? `
-            <div class="actions-row">
+          ${avisBadgeHtml}
+          ${reexamHtml}
+          ${authBadgeHtml}
+        </td>
+        <td>
+          <div class="actions-row">
+            ${(isAumonier() || isCG()) ? `
+              <button type="button" class="btn btn-sm btn-accent" onclick="openPastoralModal('${item.id}')">
+                ${isAumonier() ? "🕊️ Avis pastoral" : "🕊️ Suivi / Répondre"}
+              </button>
+            ` : ""}
+            ${canEditProgrammeItem(item) ? (isCamp ? `
               <button type="button" class="btn btn-sm btn-secondary" onclick="openCampModal('${item.id}')">Modifier</button>
               <button type="button" class="btn btn-sm btn-danger" onclick="deleteCamp('${item.id}')">Suppr.</button>
-            </div>
-          ` : `
-            <div class="actions-row">
+            ` : `
               <button type="button" class="btn btn-sm btn-secondary" onclick="openActiviteModal('${item.id}')">Modifier</button>
               <button type="button" class="btn btn-sm btn-danger" onclick="deleteActivite('${item.id}')">Suppr.</button>
-            </div>
-          `) : `<span class="badge badge-gray">Lecture</span>`}
+            `) : (!isAumonier() ? `<span class="badge badge-gray">Lecture</span>` : "")}
+          </div>
         </td>
       </tr>
     `;
   }).join("");
 
-  enhanceCollapsibleTable("activitesTableBody", "Liste des activités & camps", `${list.length} activité(s)`);
+  enhanceCollapsibleTable("activitesTableBody", "Programme annuel (4 catégories)", `${list.length} activité(s)`);
   renderSmartCalendarViews(list);
 }
 
@@ -1737,16 +2475,29 @@ function syncActiviteEndMin() {
 }
 
 function openActiviteModal(id = null) {
-  if (!canManageStructure()) return;
+  if (!canCreateProgrammeItem()) return;
   const rawExisting = id ? db.activites.find((a) => a.id === id) : null;
   const existing = rawExisting ? normalizeActivityDates(rawExisting) : null;
+  if (existing && !canEditProgrammeItem(existing)) return;
+
   const defaultStart = existing ? existing.date_debut : new Date().toISOString().slice(0, 10);
   const defaultEnd = existing ? existing.date_fin : defaultStart;
   const isMulti = existing && existing.date_fin && existing.date_fin > existing.date_debut;
+  const defaultCat = isAumonier() ? "spirituelle" : (existing ? existing.categorie : "educative");
 
-  openModal(existing ? "Modifier / Reprogrammer l'activité" : "Ajouter une activité au calendrier", `
+  const allowedCats = isAumonier()
+    ? ACTIVITY_CATEGORIES.filter((c) => c.id === "spirituelle")
+    : ACTIVITY_CATEGORIES.filter((c) => c.id !== "camp");
+
+  openModal(existing ? "Modifier / Reprogrammer l'activité" : (isAumonier() ? "Programmer une activité spirituelle" : "Ajouter une activité au calendrier"), `
     <form onsubmit="saveActivite(event, '${existing ? existing.id : ""}')">
       <div class="form-row">
+        <div class="form-group">
+          <label>Catégorie d'activité *</label>
+          <select id="act_categorie" ${isAumonier() ? "disabled" : ""}>
+            ${allowedCats.map((c) => `<option value="${c.id}" ${defaultCat === c.id ? "selected" : ""}>${escapeHtml(c.label)}</option>`).join("")}
+          </select>
+        </div>
         <div class="form-group"><label>Nom / Intitulé de l'activité *</label><input type="text" id="act_titre" value="${escapeHtml(existing ? existing.titre : "")}" required></div>
         <div class="form-group"><label>Lieu</label><input type="text" id="act_lieu" value="${escapeHtml(existing ? existing.lieu : "")}" placeholder="Ex: Paroisse St Bernard, Base d'Adiopodoumé..."></div>
       </div>
@@ -1770,13 +2521,13 @@ function openActiviteModal(id = null) {
       <div class="form-row">
         <div class="form-group"><label>Heure de début (facultatif)</label><input type="time" id="act_heure_debut" value="${escapeHtml(existing ? existing.heure_debut : "")}"></div>
         <div class="form-group"><label>Heure de fin (facultatif)</label><input type="time" id="act_heure_fin" value="${escapeHtml(existing ? existing.heure_fin : "")}"></div>
-        <div class="form-group"><label>Tarif / Participation due par jeune (FCFA)</label><input type="number" id="act_tarif" min="0" value="${existing ? Number(existing.tarif || 0) : 0}"></div>
+        <div class="form-group"><label>Tarif / Participation due par jeune (FCFA)</label><input type="number" id="act_tarif" min="0" value="${existing ? Number(existing.tarif || 0) : 0}" ${isAumonier() ? "disabled" : ""}></div>
       </div>
       <div class="form-row">
         <div class="form-group">
           <label>Cible</label>
           <select id="act_cible">
-            <option value="tous_chefs" ${!existing || existing.cible === "tous_chefs" ? "selected" : ""}>Tous les chefs</option>
+            <option value="tous_chefs" ${!existing || existing.cible === "tous_chefs" ? "selected" : ""}>Tous les chefs / Groupe</option>
             <option value="cu_only" ${existing && existing.cible === "cu_only" ? "selected" : ""}>CU uniquement</option>
             <option value="cg_only" ${existing && existing.cible === "cg_only" ? "selected" : ""}>CG uniquement</option>
           </select>
@@ -1788,8 +2539,26 @@ function openActiviteModal(id = null) {
             ${BRANCHES.map((b) => `<option value="${b}" ${existing && existing.branche === b ? "selected" : ""}>${b}</option>`).join("")}
           </select>
         </div>
+        <div class="form-group">
+          <label>Statut de planification</label>
+          <select id="act_statut_planif">
+            <option value="planifiee" ${!existing || existing.statutPlanification !== "annulee" ? "selected" : ""}>Planifiée / Maintenue</option>
+            <option value="annulee" ${existing && existing.statutPlanification === "annulee" ? "selected" : ""}>Annulée</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label>Responsable de l'activité</label><input type="text" id="act_responsable" value="${escapeHtml(existing ? existing.responsable : (isAumonier() ? (db.settings.aumonier_nom || "Aumônier") : ""))}" placeholder="Nom du chef ou responsable"></div>
+        ${isCG() ? `
+        <div class="form-group">
+          <label>Autorisation officielle</label>
+          <select id="act_autorisation_statut">
+            ${OFFICIAL_AUTH_STATUSES.map((st) => `<option value="${st.id}" ${existing && existing.autorisationStatut === st.id ? "selected" : ""}>${escapeHtml(st.label)}</option>`).join("")}
+          </select>
+        </div>` : ""}
       </div>
       <div class="form-group"><label>Notes / Observations</label><textarea id="act_notes">${escapeHtml(existing ? existing.notes : "")}</textarea></div>
+      <div id="scheduleConflictAlertBox"></div>
       <div class="actions-row">
         <button type="submit" class="btn btn-success">Enregistrer</button>
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Annuler</button>
@@ -1801,7 +2570,12 @@ function openActiviteModal(id = null) {
 
 async function saveActivite(e, id) {
   e.preventDefault();
-  if (!canManageStructure()) return;
+  if (!canCreateProgrammeItem()) return;
+  const prevRaw = id ? db.activites.find((a) => a.id === id) : null;
+  const prev = prevRaw ? normalizeActivityDates(prevRaw) : null;
+  if (prev && !canEditProgrammeItem(prev)) return;
+
+  const categorie = isAumonier() ? "spirituelle" : document.getElementById("act_categorie").value;
   const titre = document.getElementById("act_titre").value.trim();
   const dateDebut = document.getElementById("act_date_debut").value;
   const mode = document.getElementById("act_duration_mode").value;
@@ -1812,19 +2586,15 @@ async function saveActivite(e, id) {
     return;
   }
 
-  const duplicate = db.activites.find((a) =>
-    a.id !== id &&
-    String(a.titre || "").trim().toLowerCase() === titre.toLowerCase() &&
-    (a.date_debut || a.date) === dateDebut
-  );
-  if (duplicate && !confirm("Une activité portant le même nom existe déjà à cette date. Confirmer quand même ?")) {
-    return;
-  }
+  const defaultAuth = (categorie === "sortie" || categorie === "camp") ? "a_demander" : "non_necessaire";
+  const authStatut = isCG() && document.getElementById("act_autorisation_statut")
+    ? document.getElementById("act_autorisation_statut").value
+    : (prev ? prev.autorisationStatut : defaultAuth);
 
-  const prev = id ? db.activites.find((a) => a.id === id) : null;
   const payload = normalizeActivityDates({
     ...(prev || {}),
     id: id || uid("act"),
+    categorie,
     titre,
     lieu: document.getElementById("act_lieu").value.trim(),
     date: dateDebut,
@@ -1834,54 +2604,91 @@ async function saveActivite(e, id) {
     heure_fin: document.getElementById("act_heure_fin").value,
     cible: document.getElementById("act_cible").value,
     branche: document.getElementById("act_branche").value,
-    tarif: Number(document.getElementById("act_tarif").value || 0),
+    tarif: isAumonier() ? (prev ? prev.tarif : 0) : Number(document.getElementById("act_tarif").value || 0),
+    responsable: document.getElementById("act_responsable").value.trim(),
+    statutPlanification: document.getElementById("act_statut_planif").value,
+    autorisationStatut: authStatut,
     notes: document.getElementById("act_notes").value.trim()
   });
+
+  // Vérification des conflits de programmation sur l'ensemble des activités et camps
+  const conflicts = detectScheduleConflicts(payload);
+  let auditSuffix = "";
+  if (conflicts.length > 0) {
+    const overrideChk = document.getElementById("act_conflict_override_chk");
+    const overrideReason = (document.getElementById("act_conflict_reason")?.value || "").trim();
+    if (!(isCG() && overrideChk && overrideChk.checked)) {
+      const suggestions = suggestAlternativeDates(payload, getProgrammeAnnuelItems("all", "all"));
+      const box = document.getElementById("scheduleConflictAlertBox");
+      if (box) box.innerHTML = renderConflictAlertHtml(conflicts, suggestions);
+      return;
+    }
+    if (!overrideReason) {
+      alert("Veuillez saisir une justification obligatoire pour accorder la dérogation exceptionnelle.");
+      return;
+    }
+    auditSuffix = ` [DÉROGATION CG : ${overrideReason}]`;
+  }
+
+  checkAndNotifyAumonierOnChange(prev, payload, !id);
 
   if (id) db.activites = db.activites.map((a) => (a.id === id ? payload : a));
   else db.activites.unshift(payload);
 
   closeModal();
-  await persistDb(id ? "Reprogrammation / Modification activité" : "Ajout activité", `${payload.titre} (${formatActivityPeriod(payload)})`);
+  await persistDb(
+    id ? "Reprogrammation / Modification activité" : "Ajout activité",
+    `${payload.titre} (${formatActivityPeriod(payload)})${auditSuffix}`
+  );
 }
 
 async function deleteActivite(id) {
-  if (!canManageStructure()) return;
+  const prevRaw = db.activites.find((a) => a.id === id);
+  const prev = prevRaw ? normalizeActivityDates(prevRaw) : null;
+  if (!prev || !canEditProgrammeItem(prev)) return;
+  if (!confirm(`Supprimer l'activité « ${prev.titre} » ?`)) return;
+
+  pushAumonierNotification({
+    activityId: prev.id,
+    activityTitle: prev.titre,
+    category: getCategoryMeta(prev.categorie).label,
+    eventType: "Suppression",
+    summary: `Suppression de l'activité « ${prev.titre} »`,
+    details: `Initialement prévue : ${formatActivityPeriod(prev)}`
+  });
+
   db.activites = db.activites.filter((a) => a.id !== id);
-  await persistDb("Suppression programme annuel", id);
+  await persistDb("Suppression programme annuel", `${prev.titre} (${id})`);
 }
 
 function printProgrammeAnnuel() {
-  const list = getProgrammeAnnuelItems("all");
-  const scopeLabel = isCU() ? `CU — Branche ${currentUser.branche}` : "Groupe OBION";
+  const list = getProgrammeAnnuelItems("all", "all");
+  const scopeLabel = isCU() ? `CU — Branche ${currentUser.branche}` : (isAumonier() ? "Espace Pastoral — Groupe OBION" : "Groupe OBION");
   triggerPrintHtml(`
     ${getPrintHeaderWithSideLogos("PROGRAMME D'ACTIVITÉS ANNUEL — GROUPE OBION", `Périmètre : ${scopeLabel}`)}
     <table style="width:100%; border-collapse:collapse;">
       <thead>
         <tr>
           <th style="border:1px solid #333; padding:6px;">Période</th>
+          <th style="border:1px solid #333; padding:6px;">Catégorie</th>
           <th style="border:1px solid #333; padding:6px;">Nom / Intitulé</th>
           <th style="border:1px solid #333; padding:6px;">Lieu</th>
-          <th style="border:1px solid #333; padding:6px;">Cible / Branche</th>
-          <th style="border:1px solid #333; padding:6px;">Tarif</th>
-          <th style="border:1px solid #333; padding:6px;">Notes</th>
+          <th style="border:1px solid #333; padding:6px;">Branches</th>
+          <th style="border:1px solid #333; padding:6px;">Avis & Autorisation</th>
         </tr>
       </thead>
       <tbody>
         ${list.map((item) => `
           <tr>
             <td style="border:1px solid #333; padding:6px;">${escapeHtml(formatActivityPeriod(item))}</td>
-            <td style="border:1px solid #333; padding:6px;">
-              ${item.typeItem === "camp" ? '<strong style="color:#d97706;">CAMP</strong> ' : ""}
-              ${escapeHtml(item.titre)}
-            </td>
+            <td style="border:1px solid #333; padding:6px;">${escapeHtml(getCategoryMeta(item.categorie).label)}</td>
+            <td style="border:1px solid #333; padding:6px;">${escapeHtml(item.titre)}</td>
             <td style="border:1px solid #333; padding:6px;">${escapeHtml(item.lieu || "-")}</td>
+            <td style="border:1px solid #333; padding:6px;">${escapeHtml(item.branche || "Groupe")}</td>
             <td style="border:1px solid #333; padding:6px;">
-              ${escapeHtml(item.cible || item.campType || "-")}
-              ${item.branche ? "(" + escapeHtml(item.branche) + ")" : ""}
+              Avis : ${escapeHtml(getPastoralOpinionMeta(item.avisStatut)?.label || "En attente")}<br>
+              Auth. : ${escapeHtml(getOfficialAuthMeta(item.autorisationStatut).label)}
             </td>
-            <td style="border:1px solid #333; padding:6px;">${Number(item.tarif || 0) > 0 ? formatMoney(item.tarif) : "-"}</td>
-            <td style="border:1px solid #333; padding:6px;">${escapeHtml(item.notes || "-")}</td>
           </tr>
         `).join("")}
       </tbody>
@@ -1890,9 +2697,10 @@ function printProgrammeAnnuel() {
   `);
 }
 
-/* 5. CAMPS (DATES DÉBUT/FIN, COLONNES SÉPARÉES NOM/LIEU/NOTES) & AUTORISATION PARENTALE */
+/* 5. CAMPS (SYNCHRONISÉS AVEC PROGRAMME ANNUEL, CONFLITS, AVIS PASTORAL & AUTORISATION) */
 function renderCamps() {
-  const scope = document.getElementById("filterCampScope").value;
+  const scopeEl = document.getElementById("filterCampScope");
+  const scope = scopeEl ? scopeEl.value : "all";
   let list = getScopedCamps().map(normalizeCampDates);
   if (scope !== "all") list = list.filter((c) => c.type === scope);
 
@@ -1906,7 +2714,7 @@ function renderCamps() {
         <th>Type / Branche</th>
         <th>Dates / Période</th>
         <th>Lieu</th>
-        <th>Supervision & Notes</th>
+        <th>Supervision & Suivi Pastoral</th>
         <th>Frais</th>
         <th>Actions</th>
       `;
@@ -1919,31 +2727,40 @@ function renderCamps() {
     return;
   }
 
-  tbody.innerHTML = list.map((c) => `
-    <tr>
-      <td><strong>${escapeHtml(c.nom)}</strong></td>
-      <td>
-        <span class="badge badge-blue">${escapeHtml(c.type)}</span>
-        ${c.branche ? `<span class="badge badge-gray">${escapeHtml(c.branche)}</span>` : ""}
-      </td>
-      <td>${escapeHtml(formatActivityPeriod(c))}</td>
-      <td>${escapeHtml(c.lieu || "-")}</td>
-      <td>
-        <div>${escapeHtml(c.superviseurs || "Chefs superviseurs")}</div>
-        ${c.notes ? `<small style="color:var(--muted);">${escapeHtml(c.notes)}</small>` : ""}
-      </td>
-      <td>${formatMoney(c.frais || 0)}</td>
-      <td>
-        <div class="actions-row">
-          <button type="button" class="btn btn-sm btn-secondary" onclick="printAutorisationCamp('${c.id}')">📄 Autorisation</button>
-          ${canManageStructure() ? `
-            <button type="button" class="btn btn-sm btn-secondary" onclick="openCampModal('${c.id}')">Modifier</button>
-            <button type="button" class="btn btn-sm btn-danger" onclick="deleteCamp('${c.id}')">Suppr.</button>
-          ` : ""}
-        </div>
-      </td>
-    </tr>
-  `).join("");
+  tbody.innerHTML = list.map((c) => {
+    const opinionMeta = getPastoralOpinionMeta(c.avisStatut);
+    const authMeta = getOfficialAuthMeta(c.autorisationStatut);
+    return `
+      <tr>
+        <td><strong>${escapeHtml(c.nom)}</strong></td>
+        <td>
+          <span class="badge badge-blue">${escapeHtml(c.type)}</span>
+          ${c.branche ? `<span class="badge badge-gray">${escapeHtml(c.branche)}</span>` : ""}
+        </td>
+        <td>${escapeHtml(formatActivityPeriod(c))}</td>
+        <td>${escapeHtml(c.lieu || "-")}</td>
+        <td>
+          <div>${escapeHtml(c.superviseurs || "Chefs superviseurs")}</div>
+          <div style="margin-top:4px;">
+            <span class="badge ${opinionMeta ? opinionMeta.badge : "badge-gray"}">🕊️ ${escapeHtml(opinionMeta ? opinionMeta.label : "Avis en attente")}</span>
+            <span class="badge ${authMeta.badge}">📋 ${escapeHtml(authMeta.label)}</span>
+          </div>
+          ${c.notes ? `<small style="color:var(--muted);">${escapeHtml(c.notes)}</small>` : ""}
+        </td>
+        <td>${isAumonier() ? "-" : formatMoney(c.frais || 0)}</td>
+        <td>
+          <div class="actions-row">
+            ${(isAumonier() || isCG()) ? `<button type="button" class="btn btn-sm btn-accent" onclick="openPastoralModal('${c.id}')">🕊️ Pastoral</button>` : ""}
+            ${!isAumonier() ? `<button type="button" class="btn btn-sm btn-secondary" onclick="printAutorisationCamp('${c.id}')">📄 Autorisation</button>` : ""}
+            ${canManageStructure() ? `
+              <button type="button" class="btn btn-sm btn-secondary" onclick="openCampModal('${c.id}')">Modifier</button>
+              <button type="button" class="btn btn-sm btn-danger" onclick="deleteCamp('${c.id}')">Suppr.</button>
+            ` : ""}
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join("");
 
   enhanceCollapsibleTable("campsTableBody", "Camps planifiés", `${list.length} camp(s)`);
 }
@@ -1997,7 +2814,23 @@ function openCampModal(id = null) {
         <div class="form-group"><label>Heure de retour (facultatif)</label><input type="time" id="cp_heure_fin" value="${escapeHtml(existing ? existing.heure_fin : "")}"></div>
         <div class="form-group"><label>Chefs superviseurs</label><input type="text" id="cp_superviseurs" value="${escapeHtml(existing ? existing.superviseurs : "")}"></div>
       </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>Autorisation officielle</label>
+          <select id="cp_autorisation_statut">
+            ${OFFICIAL_AUTH_STATUSES.map((st) => `<option value="${st.id}" ${existing && existing.autorisationStatut === st.id ? "selected" : ""}>${escapeHtml(st.label)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Statut de planification</label>
+          <select id="cp_statut_planif">
+            <option value="planifiee" ${!existing || existing.statutPlanification !== "annulee" ? "selected" : ""}>Planifié / Maintenu</option>
+            <option value="annulee" ${existing && existing.statutPlanification === "annulee" ? "selected" : ""}>Annulé</option>
+          </select>
+        </div>
+      </div>
       <div class="form-group"><label>Notes / Observations</label><textarea id="cp_notes">${escapeHtml(existing ? existing.notes : "")}</textarea></div>
+      <div id="scheduleConflictAlertBox"></div>
       <div class="actions-row">
         <button type="submit" class="btn btn-success">Enregistrer</button>
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Annuler</button>
@@ -2024,12 +2857,16 @@ async function saveCamp(e, id) {
     return;
   }
 
-  const prev = id ? db.camps.find((c) => c.id === id) : null;
+  const prevRaw = id ? db.camps.find((c) => c.id === id) : null;
+  const prev = prevRaw ? normalizeCampDates(prevRaw) : null;
   const datesLabel = dateFin !== dateDebut ? `Du ${dateDebut} au ${dateFin}` : dateDebut;
+  const nom = document.getElementById("cp_nom").value.trim();
+
   const payload = normalizeCampDates({
     ...(prev || {}),
     id: id || uid("camp"),
-    nom: document.getElementById("cp_nom").value.trim(),
+    nom,
+    titre: nom,
     type,
     branche: type === "branche" ? document.getElementById("cp_branche").value : "",
     frais: Number(document.getElementById("cp_frais").value || 0),
@@ -2040,20 +2877,64 @@ async function saveCamp(e, id) {
     dates: datesLabel,
     lieu: document.getElementById("cp_lieu").value.trim(),
     superviseurs: document.getElementById("cp_superviseurs").value.trim(),
+    responsable: document.getElementById("cp_superviseurs").value.trim(),
+    autorisationStatut: document.getElementById("cp_autorisation_statut").value,
+    statutPlanification: document.getElementById("cp_statut_planif").value,
     notes: document.getElementById("cp_notes").value.trim()
   });
+
+  const conflicts = detectScheduleConflicts({ ...payload, titre: payload.nom });
+  let auditSuffix = "";
+  if (conflicts.length > 0) {
+    const overrideChk = document.getElementById("act_conflict_override_chk");
+    const overrideReason = (document.getElementById("act_conflict_reason")?.value || "").trim();
+    if (!(isCG() && overrideChk && overrideChk.checked)) {
+      const suggestions = suggestAlternativeDates({ ...payload, titre: payload.nom }, getProgrammeAnnuelItems("all", "all"));
+      const box = document.getElementById("scheduleConflictAlertBox");
+      if (box) box.innerHTML = renderConflictAlertHtml(conflicts, suggestions);
+      return;
+    }
+    if (!overrideReason) {
+      alert("Veuillez saisir une justification obligatoire pour accorder la dérogation exceptionnelle.");
+      return;
+    }
+    auditSuffix = ` [DÉROGATION CG : ${overrideReason}]`;
+  }
+
+  checkAndNotifyAumonierOnChange(
+    prev ? { ...prev, titre: prev.nom } : null,
+    { ...payload, titre: payload.nom },
+    !id
+  );
 
   if (id) db.camps = db.camps.map((c) => (c.id === id ? payload : c));
   else db.camps.unshift(payload);
 
   closeModal();
-  await persistDb(id ? "Reprogrammation / Modification camp" : "Création camp", `${payload.nom} (${datesLabel})`);
+  await persistDb(
+    id ? "Reprogrammation / Modification camp" : "Création camp",
+    `${payload.nom} (${datesLabel})${auditSuffix}`
+  );
 }
 
 async function deleteCamp(id) {
   if (!canManageStructure()) return;
+  const prevRaw = db.camps.find((c) => c.id === id);
+  const prev = prevRaw ? normalizeCampDates(prevRaw) : null;
+  if (!prev) return;
+  if (!confirm(`Supprimer le camp « ${prev.nom} » ?`)) return;
+
+  pushAumonierNotification({
+    activityId: prev.id,
+    activityTitle: prev.nom,
+    category: "Camps",
+    eventType: "Suppression",
+    summary: `Suppression du camp « ${prev.nom} »`,
+    details: `Initialement prévu : ${formatActivityPeriod(prev)}`
+  });
+
   db.camps = db.camps.filter((c) => c.id !== id);
-  await persistDb("Suppression camp", id);
+  await persistDb("Suppression camp", `${prev.nom} (${id})`);
 }
 
 function printAutorisationCamp(campId) {
@@ -2103,7 +2984,7 @@ function renderPedagogie() {
       <td>${escapeHtml(s.notes_pedago || "-")}</td>
       <td><button type="button" class="btn btn-sm btn-secondary" onclick="openPedagoModal('${s.id}')">Mettre à jour</button></td>
     </tr>
-  `).join("") : `<tr><td colspan="5" style="text-align:center; color:var(--muted);">Aucun jeune.</td></tr>`;
+  `).join("") : `<tr><td colspan="5" style="text-align:center; color:var(--muted);">Aucun jeune visible.</td></tr>`;
 
   enhanceCollapsibleTable("pedagoTableBody", "Suivi pédagogique", `${list.length} jeune(s)`);
 }
@@ -2151,6 +3032,7 @@ async function saveProgReferentiel(e) {
 }
 
 function openPedagoModal(scoutId) {
+  if (isAumonier()) return;
   const s = db.scouts.find((x) => x.id === scoutId);
   if (!s) return;
 
@@ -2180,6 +3062,7 @@ function openPedagoModal(scoutId) {
 
 async function savePedago(e, scoutId) {
   e.preventDefault();
+  if (isAumonier()) return;
   db.scouts = db.scouts.map((s) => s.id === scoutId ? {
     ...s,
     etape_pedago: document.getElementById("pd_etape").value.trim(),
@@ -2190,6 +3073,7 @@ async function savePedago(e, scoutId) {
 }
 
 function renderMateriel() {
+  if (isAumonier()) return;
   document.getElementById("materielTableBody").innerHTML = db.materiel.length ? db.materiel.map((m) => `
     <tr>
       <td><strong>${escapeHtml(m.nom)}</strong></td>
@@ -2207,6 +3091,7 @@ function renderMateriel() {
 }
 
 function openMaterielModal(id = null) {
+  if (isAumonier()) return;
   const existing = id ? db.materiel.find((m) => m.id === id) : null;
   openModal(existing ? "Modifier matériel" : "Ajouter matériel", `
     <form onsubmit="saveMateriel(event, '${existing ? existing.id : ""}')">
@@ -2225,6 +3110,7 @@ function openMaterielModal(id = null) {
 
 async function saveMateriel(e, id) {
   e.preventDefault();
+  if (isAumonier()) return;
   const payload = {
     id: id || uid("mat"),
     nom: document.getElementById("mat_nom").value.trim(),
@@ -2239,6 +3125,7 @@ async function saveMateriel(e, id) {
 }
 
 async function deleteMateriel(id) {
+  if (isAumonier()) return;
   db.materiel = db.materiel.filter((m) => m.id !== id);
   await persistDb("Suppression matériel", id);
 }
@@ -2635,7 +3522,6 @@ function getParticipantRecord(actId, scoutId, defaultDue) {
     };
   }
 
-  // Compatibilité ascendante avec db.activityPayments[key]
   const legacyPaid = Boolean(db.activityPayments[key]);
   const due = Number(defaultDue || 0);
   const totalPaye = legacyPaid ? due : 0;
@@ -3128,7 +4014,6 @@ function renderFinances() {
   const sortiesMois = monthEntries.filter((f) => f.type === "sortie").reduce((a, b) => a + Number(b.montant || 0), 0);
   const soldeGlobal = db.finances.reduce((a, b) => a + (b.type === "entree" ? Number(b.montant || 0) : -Number(b.montant || 0)), 0);
 
-  // Calcul des cotisations impayées et participations activités restant à encaisser
   const cotMensJ = Number(db.settings.cot_mens_j ?? 1000);
   const unpaidMensJeunes = db.scouts.filter((s) => !db.cotisationPayments[`mens_${month}__${s.id}`]).length * cotMensJ;
   let resteActivitesTotal = 0;
@@ -3458,7 +4343,10 @@ function printPointMensuel() {
 
 /* 9. ANNONCES PARENTS */
 function applyAnnonceTemplate() {
-  const tpl = document.getElementById("annonceTemplate").value;
+  if (isAumonier()) return;
+  const tplEl = document.getElementById("annonceTemplate");
+  if (!tplEl) return;
+  const tpl = tplEl.value;
   const br = document.getElementById("annonceBrancheSelect").value;
   const scoutId = document.getElementById("annonceScoutSelect").value;
   const sc = db.scouts.find((x) => x.id === scoutId);
@@ -3480,6 +4368,7 @@ function applyAnnonceTemplate() {
 }
 
 function renderAnnonceRecipients() {
+  if (isAumonier()) return;
   const mode = document.getElementById("annonceTargetMode").value;
   const brWrap = document.getElementById("annonceBrancheWrap");
   const scWrap = document.getElementById("annonceScoutWrap");
@@ -3552,6 +4441,30 @@ function renderSettingsInputs() {
   document.getElementById("cfg_pin_fin").value = (st.pins && st.pins.financier) || "2222";
   document.getElementById("cfg_pin_cu").value = (st.pins && st.pins.cu) || "3333";
   document.getElementById("cfg_cachet_actif").value = String(Boolean(st.cachet_actif));
+
+  const pinCuEl = document.getElementById("cfg_pin_cu");
+  if (pinCuEl && !document.getElementById("cfg_pin_aumonier")) {
+    const aumBox = document.createElement("div");
+    aumBox.className = "form-row";
+    aumBox.style.marginTop = "8px";
+    aumBox.innerHTML = `
+      <div class="form-group">
+        <label>Nom de l'Aumônier</label>
+        <input type="text" id="cfg_aumonier_nom" value="${escapeHtml(st.aumonier_nom || "Aumônier du Groupe Obion")}">
+      </div>
+      <div class="form-group">
+        <label>Code PIN Aumônier</label>
+        <input type="text" id="cfg_pin_aumonier" value="${escapeHtml((st.pins && st.pins.aumonier) || "4444")}">
+      </div>
+    `;
+    const parentRow = pinCuEl.closest(".form-row") || pinCuEl.parentNode;
+    parentRow.parentNode.insertBefore(aumBox, parentRow.nextSibling);
+  } else {
+    const aumNomEl = document.getElementById("cfg_aumonier_nom");
+    const aumPinEl = document.getElementById("cfg_pin_aumonier");
+    if (aumNomEl) aumNomEl.value = st.aumonier_nom || "Aumônier du Groupe Obion";
+    if (aumPinEl) aumPinEl.value = (st.pins && st.pins.aumonier) || "4444";
+  }
 }
 
 async function saveSettings(e) {
@@ -3559,11 +4472,14 @@ async function saveSettings(e) {
   if (!isCG()) return;
   const paroisseVal = document.getElementById("cfg_paroisse")?.value.trim() || db.settings.paroisse || "Paroisse St Bernard d'Adiopodoumé";
   const mensChefVal = document.getElementById("cfg_cot_mens_chef")?.value;
+  const aumNomVal = document.getElementById("cfg_aumonier_nom")?.value.trim() || db.settings.aumonier_nom || "Aumônier du Groupe Obion";
+  const aumPinVal = document.getElementById("cfg_pin_aumonier")?.value.trim() || (db.settings.pins && db.settings.pins.aumonier) || "4444";
 
   db.settings = {
     ...db.settings,
     cg_nom: document.getElementById("cfg_cg_nom").value.trim(),
     cg_tel: document.getElementById("cfg_cg_tel").value.trim(),
+    aumonier_nom: aumNomVal,
     paroisse: paroisseVal,
     wave_url: document.getElementById("cfg_wave_url").value.trim(),
     cot_j_total: Number(document.getElementById("cfg_cot_j_total").value || 0),
@@ -3575,7 +4491,8 @@ async function saveSettings(e) {
     pins: {
       cg: document.getElementById("cfg_pin_cg").value.trim() || "1111",
       financier: document.getElementById("cfg_pin_fin").value.trim() || "2222",
-      cu: document.getElementById("cfg_pin_cu").value.trim() || "3333"
+      cu: document.getElementById("cfg_pin_cu").value.trim() || "3333",
+      aumonier: aumPinVal
     }
   };
   await persistDb("Mise à jour paramètres", "Configuration du groupe");
@@ -3583,6 +4500,7 @@ async function saveSettings(e) {
 }
 
 function exportBackupJson() {
+  if (isAumonier()) return;
   const blob = new Blob([JSON.stringify(db, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -3606,6 +4524,7 @@ async function importBackupJson(e) {
 }
 
 function exportEffectifsCsv() {
+  if (isAumonier()) return;
   const list = getScopedScouts();
   const headers = ["Nom", "Prenoms", "Branche", "Sexe", "Tenue", "Parent", "Telephone", "Matricule"];
   const lines = [

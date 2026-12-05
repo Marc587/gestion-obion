@@ -5902,70 +5902,83 @@ function copyAnnonceMessage() {
 }
 
 /* 10. PARAMÈTRES (CG UNIQUEMENT) */
+function setValIfExists(id, value) {
+  const el = document.getElementById(id);
+  if (el) el.value = value;
+}
+
+function getValIfExists(id, fallback = "") {
+  const el = document.getElementById(id);
+  return el ? el.value : fallback;
+}
+
 function renderSettingsInputs() {
   if (!isCG()) return;
-  const s = db.settings;
-  document.getElementById("set_cg_nom").value = s.cg_nom || "";
-  document.getElementById("set_cg_tel").value = s.cg_tel || "";
-  document.getElementById("set_paroisse").value = s.paroisse || "";
-  document.getElementById("set_wave_url").value = s.wave_url || "";
-  document.getElementById("set_logo_app").value = s.logo_app || "logo-app.jpg";
-  document.getElementById("set_logo_district").value = s.logo_district || "logo-district.jpg";
-  document.getElementById("set_logo_groupe").value = s.logo_groupe || "logo.jpg";
-  document.getElementById("set_cot_j_total").value = Number(s.cot_j_total || 2500);
-  document.getElementById("set_cot_j_ascci").value = Number(s.cot_j_ascci || 2085);
-  document.getElementById("set_cot_j_groupe").value = Number(s.cot_j_groupe || 415);
-  document.getElementById("set_pin_cg").value = (s.pins && s.pins.cg) || "1111";
-  document.getElementById("set_pin_fin").value = (s.pins && s.pins.financier) || "2222";
-  document.getElementById("set_pin_cu").value = (s.pins && s.pins.cu) || "3333";
+  const s = db.settings || {};
+  const pins = s.pins || {};
 
-  if (!document.getElementById("set_aumonier_nom")) {
-    const pinCuEl = document.getElementById("set_pin_cu");
-    if (pinCuEl && pinCuEl.closest("form")) {
-      const extraRow = document.createElement("div");
-      extraRow.className = "form-row";
-      extraRow.innerHTML = `
-        <div class="form-group"><label>Nom de l'Aumônier</label><input type="text" id="set_aumonier_nom"></div>
-        <div class="form-group"><label>Code PIN Aumônier</label><input type="text" id="set_pin_aumonier"></div>
-        <div class="form-group"><label>Cotisation mensuelle Jeunes (FCFA)</label><input type="number" id="set_cot_mens_j" min="0"></div>
-        <div class="form-group"><label>Cotisation mensuelle Chefs (FCFA)</label><input type="number" id="set_cot_mens_chef" min="0"></div>
-      `;
-      pinCuEl.closest(".form-row").after(extraRow);
-    }
+  setValIfExists("cfg_cg_nom", s.cg_nom || "");
+  setValIfExists("cfg_cg_tel", s.cg_tel || "");
+  setValIfExists("cfg_paroisse", s.paroisse || "");
+  setValIfExists("cfg_wave_url", s.wave_url || "");
+  setValIfExists("cfg_logo_app", s.logo_app || "logo-app.jpg");
+  setValIfExists("cfg_logo_district", s.logo_district || "logo-district.jpg");
+  setValIfExists("cfg_logo_groupe", s.logo_groupe || "logo.jpg");
+
+  setValIfExists("cfg_cot_j_total", Number(s.cot_j_total ?? 2500));
+  setValIfExists("cfg_cot_j_ascci", Number(s.cot_j_ascci ?? 2085));
+  setValIfExists("cfg_cot_j_groupe", Number(s.cot_j_groupe ?? 415));
+  setValIfExists("cfg_cot_mens_j", Number(s.cot_mens_j ?? 1000));
+  setValIfExists("cfg_cot_mens_chef", Number(s.cot_mens_chef ?? 2000));
+
+  setValIfExists("cfg_pin_cg", pins.cg || "1111");
+  setValIfExists("cfg_pin_fin", pins.financier || "2222");
+  setValIfExists("cfg_pin_cu", pins.cu || "3333");
+  setValIfExists("cfg_cachet_actif", String(s.cachet_actif ?? true));
+
+  const pinCuEl = document.getElementById("cfg_pin_cu");
+  if (!document.getElementById("cfg_aumonier_nom") && pinCuEl && pinCuEl.closest(".form-row")) {
+    const extraRow = document.createElement("div");
+    extraRow.className = "form-row";
+    extraRow.innerHTML = `
+      <div class="form-group"><label for="cfg_aumonier_nom">Nom de l'Aumônier</label><input type="text" id="cfg_aumonier_nom"></div>
+      <div class="form-group"><label for="cfg_pin_aumonier">Code PIN Aumônier</label><input type="text" id="cfg_pin_aumonier"></div>
+      <div class="form-group"><label for="cfg_cot_mens_chef">Cotisation mensuelle Chefs (FCFA)</label><input type="number" id="cfg_cot_mens_chef" min="0"></div>
+    `;
+    pinCuEl.closest(".form-row").after(extraRow);
   }
-  const aumNomEl = document.getElementById("set_aumonier_nom");
-  const aumPinEl = document.getElementById("set_pin_aumonier");
-  const cotMensJEl = document.getElementById("set_cot_mens_j");
-  const cotMensChefEl = document.getElementById("set_cot_mens_chef");
-  if (aumNomEl) aumNomEl.value = s.aumonier_nom || "Aumônier du Groupe Obion";
-  if (aumPinEl) aumPinEl.value = (s.pins && s.pins.aumonier) || "4444";
-  if (cotMensJEl) cotMensJEl.value = Number(s.cot_mens_j ?? 1000);
-  if (cotMensChefEl) cotMensChefEl.value = Number(s.cot_mens_chef ?? 2000);
+
+  setValIfExists("cfg_aumonier_nom", s.aumonier_nom || "Aumônier du Groupe Obion");
+  setValIfExists("cfg_pin_aumonier", pins.aumonier || "4444");
+  setValIfExists("cfg_cot_mens_chef", Number(s.cot_mens_chef ?? 2000));
 }
 
 async function saveSettings(e) {
   e.preventDefault();
   if (!isCG()) return;
+  const prev = db.settings || {};
   db.settings = {
-    ...db.settings,
-    cg_nom: document.getElementById("set_cg_nom").value.trim(),
-    cg_tel: document.getElementById("set_cg_tel").value.trim(),
-    aumonier_nom: document.getElementById("set_aumonier_nom")?.value.trim() || db.settings.aumonier_nom || "Aumônier du Groupe Obion",
-    paroisse: document.getElementById("set_paroisse").value.trim(),
-    wave_url: document.getElementById("set_wave_url").value.trim(),
-    logo_app: document.getElementById("set_logo_app").value.trim() || "logo-app.jpg",
-    logo_district: document.getElementById("set_logo_district").value.trim() || "logo-district.jpg",
-    logo_groupe: document.getElementById("set_logo_groupe").value.trim() || "logo.jpg",
-    cot_j_total: Number(document.getElementById("set_cot_j_total").value || 2500),
-    cot_j_ascci: Number(document.getElementById("set_cot_j_ascci").value || 2085),
-    cot_j_groupe: Number(document.getElementById("set_cot_j_groupe").value || 415),
-    cot_mens_j: Number(document.getElementById("set_cot_mens_j")?.value ?? 1000),
-    cot_mens_chef: Number(document.getElementById("set_cot_mens_chef")?.value ?? 2000),
+    ...prev,
+    cg_nom: getValIfExists("cfg_cg_nom", prev.cg_nom || "").trim(),
+    cg_tel: getValIfExists("cfg_cg_tel", prev.cg_tel || "").trim(),
+    aumonier_nom: getValIfExists("cfg_aumonier_nom", prev.aumonier_nom || "Aumônier du Groupe Obion").trim(),
+    paroisse: getValIfExists("cfg_paroisse", prev.paroisse || "").trim(),
+    wave_url: getValIfExists("cfg_wave_url", prev.wave_url || "").trim(),
+    logo_app: getValIfExists("cfg_logo_app", prev.logo_app || "logo-app.jpg").trim() || "logo-app.jpg",
+    logo_district: getValIfExists("cfg_logo_district", prev.logo_district || "logo-district.jpg").trim() || "logo-district.jpg",
+    logo_groupe: getValIfExists("cfg_logo_groupe", prev.logo_groupe || "logo.jpg").trim() || "logo.jpg",
+    cot_j_total: Number(getValIfExists("cfg_cot_j_total", prev.cot_j_total ?? 2500) || 0),
+    cot_j_ascci: Number(getValIfExists("cfg_cot_j_ascci", prev.cot_j_ascci ?? 2085) || 0),
+    cot_j_groupe: Number(getValIfExists("cfg_cot_j_groupe", prev.cot_j_groupe ?? 415) || 0),
+    cot_mens_j: Number(getValIfExists("cfg_cot_mens_j", prev.cot_mens_j ?? 1000) || 0),
+    cot_mens_chef: Number(getValIfExists("cfg_cot_mens_chef", prev.cot_mens_chef ?? 2000) || 0),
+    cachet_actif: getValIfExists("cfg_cachet_actif", String(prev.cachet_actif ?? true)) === "true",
     pins: {
-      cg: document.getElementById("set_pin_cg").value.trim() || "1111",
-      financier: document.getElementById("set_pin_fin").value.trim() || "2222",
-      cu: document.getElementById("set_pin_cu").value.trim() || "3333",
-      aumonier: document.getElementById("set_pin_aumonier")?.value.trim() || "4444"
+      ...(prev.pins || {}),
+      cg: getValIfExists("cfg_pin_cg", prev.pins?.cg || "1111").trim() || "1111",
+      financier: getValIfExists("cfg_pin_fin", prev.pins?.financier || "2222").trim() || "2222",
+      cu: getValIfExists("cfg_pin_cu", prev.pins?.cu || "3333").trim() || "3333",
+      aumonier: getValIfExists("cfg_pin_aumonier", prev.pins?.aumonier || "4444").trim() || "4444"
     }
   };
   await persistDb("Mise à jour paramètres", "Configuration du groupe");
@@ -5995,19 +6008,27 @@ async function importJsonBackup(event) {
 }
 
 /* MODALE */
+function getModalElement() {
+  return document.getElementById("genericModal") || document.getElementById("modalBackdrop");
+}
+
 function openModal(title, htmlContent) {
-  document.getElementById("modalTitle").textContent = title;
-  document.getElementById("modalBody").innerHTML = htmlContent;
-  document.getElementById("modalBackdrop").style.display = "flex";
+  const modal = getModalElement();
+  const titleEl = document.getElementById("modalTitle");
+  const bodyEl = document.getElementById("modalBody");
+  if (titleEl) titleEl.textContent = title;
+  if (bodyEl) bodyEl.innerHTML = htmlContent;
+  if (!modal) {
+    console.warn("Élément modale introuvable dans le DOM.");
+    return;
+  }
+  modal.style.display = "flex";
+  modal.classList.add("open");
 }
 
 function closeModal() {
-  document.getElementById("modalBackdrop").style.display = "none";
+  const modal = getModalElement();
+  if (!modal) return;
+  modal.classList.remove("open");
+  modal.style.display = "none";
 }
-
-window.addEventListener("DOMContentLoaded", () => {
-  ensureAumonierLoginOption();
-  startRealtimeSync();
-  if (currentUser) showAppShell();
-  else toggleLoginBranch();
-});

@@ -5904,16 +5904,28 @@ function copyAnnonceMessage() {
 /* 10. PARAMÈTRES (CG UNIQUEMENT) */
 function setValIfExists(id, value) {
   const el = document.getElementById(id);
-  if (el) el.value = value;
+  // Certains champs peuvent être absents selon la version HTML.
+  // Ne jamais affecter .value à une référence DOM inexistante.
+  if (!el || !("value" in el)) return false;
+  el.value = value == null ? "" : String(value);
+  return true;
 }
 
 function getValIfExists(id, fallback = "") {
   const el = document.getElementById(id);
-  return el ? el.value : fallback;
+  return el && ("value" in el) ? el.value : fallback;
 }
 
 function renderSettingsInputs() {
   if (!isCG()) return;
+
+  // Évite une erreur si un ancien HTML en cache ne contient pas le formulaire.
+  const settingsForm = document.getElementById("settingsForm");
+  if (!settingsForm) {
+    console.warn("Formulaire settingsForm absent : paramètres non préremplis pour ce rendu.");
+    return;
+  }
+
   const s = db.settings || {};
   const pins = s.pins || {};
 
@@ -6009,21 +6021,103 @@ async function importJsonBackup(event) {
 
 /* MODALE */
 function getModalElement() {
-  return document.getElementById("genericModal") || document.getElementById("modalBackdrop");
+  let modal = document.getElementById("genericModal") || document.getElementById("modalBackdrop");
+
+  // Si une ancienne version de index.html ne contient pas la modale,
+  // la recréer pour éviter toute erreur sur modal.style.
+  if (!modal && document.body) {
+    modal = document.createElement("div");
+    modal.id = "genericModal";
+    modal.className = "modal-backdrop no-print";
+    modal.style.display = "none";
+    modal.style.position = "fixed";
+    modal.style.inset = "0";
+    modal.style.zIndex = "200";
+    modal.style.alignItems = "center";
+    modal.style.justifyContent = "center";
+    modal.style.padding = "16px";
+    modal.style.background = "rgba(15, 23, 42, 0.55)";
+    modal.addEventListener("click", (event) => {
+      if (event.target === modal) closeModal();
+    });
+    document.body.appendChild(modal);
+  }
+  return modal;
+}
+
+function ensureModalParts(modal) {
+  if (!modal) return { titleEl: null, bodyEl: null };
+
+  let card = modal.querySelector(".modal-card");
+  if (!card) {
+    card = document.createElement("div");
+    card.className = "modal-card";
+    card.style.background = "#fff";
+    card.style.borderRadius = "14px";
+    card.style.width = "100%";
+    card.style.maxWidth = "720px";
+    card.style.maxHeight = "90vh";
+    card.style.overflowY = "auto";
+    card.style.padding = "22px";
+    modal.appendChild(card);
+  }
+
+  let header = card.querySelector(".modal-header");
+  if (!header) {
+    header = document.createElement("div");
+    header.className = "modal-header";
+    header.style.display = "flex";
+    header.style.alignItems = "center";
+    header.style.justifyContent = "space-between";
+    header.style.marginBottom = "14px";
+    card.appendChild(header);
+  }
+
+  let titleEl = document.getElementById("modalTitle");
+  if (!titleEl || !card.contains(titleEl)) {
+    titleEl = document.createElement("h3");
+    titleEl.id = "modalTitle";
+    titleEl.textContent = "Fenêtre";
+    header.appendChild(titleEl);
+  }
+
+  if (!header.querySelector("button")) {
+    const closeButton = document.createElement("button");
+    closeButton.type = "button";
+    closeButton.className = "btn btn-sm btn-secondary";
+    closeButton.textContent = "✕";
+    closeButton.addEventListener("click", closeModal);
+    header.appendChild(closeButton);
+  }
+
+  let bodyEl = document.getElementById("modalBody");
+  if (!bodyEl || !card.contains(bodyEl)) {
+    bodyEl = document.createElement("div");
+    bodyEl.id = "modalBody";
+    card.appendChild(bodyEl);
+  }
+
+  return { titleEl, bodyEl };
 }
 
 function openModal(title, htmlContent) {
   const modal = getModalElement();
-  const titleEl = document.getElementById("modalTitle");
-  const bodyEl = document.getElementById("modalBody");
-  if (titleEl) titleEl.textContent = title;
-  if (bodyEl) bodyEl.innerHTML = htmlContent;
   if (!modal) {
-    console.warn("Élément modale introuvable dans le DOM.");
-    return;
+    console.error("Impossible de créer ou retrouver la fenêtre modale.");
+    return false;
   }
+
+  const { titleEl, bodyEl } = ensureModalParts(modal);
+  if (!titleEl || !bodyEl) {
+    console.error("Structure interne de la fenêtre modale indisponible.");
+    return false;
+  }
+
+  titleEl.textContent = title || "Fenêtre";
+  bodyEl.innerHTML = htmlContent || "";
   modal.style.display = "flex";
   modal.classList.add("open");
+  return true;
 }
 
 function closeModal() {

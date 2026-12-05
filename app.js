@@ -21,6 +21,19 @@ const BACKUP_KEY = "obion_erp_backup_v1";
 const SESSION_KEY = "obion_erp_session_v1";
 const BRANCHES = ["Oisillon", "Meute", "Troupe", "Chemin", "Route"];
 
+const ALL_BRANCH_LABELS = [
+  "Oisillon",
+  "Oisillons",
+  "Meute",
+  "Louveteau",
+  "Troupe",
+  "Troupier",
+  "Chemin",
+  "Cheminot",
+  "Route",
+  "Routier"
+];
+
 const ACTIVITY_CATEGORIES = [
   { id: "camp", label: "Camps", badge: "badge-amber" },
   { id: "sortie", label: "Sorties", badge: "badge-blue" },
@@ -42,6 +55,87 @@ const OFFICIAL_AUTH_STATUSES = [
   { id: "en_attente", label: "En attente", badge: "badge-blue" },
   { id: "accord_obtenu", label: "Accord obtenu", badge: "badge-green" },
   { id: "refuse", label: "Refusé", badge: "badge-red" }
+];
+
+const WHATSAPP_ITEM_STATES = [
+  { id: "a_preparer", label: "À préparer", badge: "badge-gray" },
+  { id: "pret", label: "Prêt à envoyer", badge: "badge-blue" },
+  { id: "ouvert_wa", label: "Ouvert dans WhatsApp", badge: "badge-amber" },
+  { id: "confirme_manuel", label: "Envoi confirmé manuellement", badge: "badge-green" },
+  { id: "annule", label: "Annulé", badge: "badge-red" }
+];
+
+const DEFAULT_MESSAGE_TEMPLATES = [
+  {
+    id: "tpl_cot_nat",
+    titre: "Rappel de cotisation nationale",
+    type: "cotisation_nationale",
+    contenu:
+      "Bonjour {{nom_parent}}, rappel concernant la cotisation nationale pour {{nom_jeune}} ({{branche}}). Montant restant dû : {{montant_du}}. Échéance : {{date_limite}}. Merci pour votre soutien au Groupe Obion."
+  },
+  {
+    id: "tpl_cot_mens",
+    titre: "Rappel de cotisation mensuelle",
+    type: "cotisation_mensuelle",
+    contenu:
+      "Bonjour {{nom_parent}}, nous vous rappelons la cotisation mensuelle pour {{nom_jeune}} ({{branche}}). Montant restant dû : {{montant_du}}. Merci de régulariser avant le {{date_limite}}."
+  },
+  {
+    id: "tpl_convoc_act",
+    titre: "Convocation à une activité",
+    type: "convocation",
+    contenu:
+      "Bonjour {{nom_parent}}, {{nom_jeune}} ({{branche}}) est convoqué(e) à l'activité « {{nom_activite}} » prévue le {{date_limite}} à {{heure}} au lieu suivant : {{lieu}}. Merci de confirmer."
+  },
+  {
+    id: "tpl_convoc_chef",
+    titre: "Convocation des chefs",
+    type: "convocation_chefs",
+    contenu:
+      "Bonjour {{nom_parent}}, convocation pour l'activité « {{nom_activite}} » prévue le {{date_limite}} à {{heure}} ({{lieu}}). Merci de votre présence et de votre encadrement."
+  },
+  {
+    id: "tpl_camp",
+    titre: "Annonce de camp",
+    type: "camp",
+    contenu:
+      "Bonjour {{nom_parent}}, le camp « {{nom_activite}} » est annoncé pour {{nom_jeune}} ({{branche}}) du {{date_limite}} à {{lieu}}. Heure de rassemblement : {{heure}}."
+  },
+  {
+    id: "tpl_sortie",
+    titre: "Annonce de sortie",
+    type: "sortie",
+    contenu:
+      "Bonjour {{nom_parent}}, une sortie « {{nom_activite}} » est programmée pour {{nom_jeune}} ({{branche}}) le {{date_limite}} à {{heure}}, lieu : {{lieu}}."
+  },
+  {
+    id: "tpl_modif_act",
+    titre: "Modification ou annulation d'une activité",
+    type: "modification_activite",
+    contenu:
+      "Bonjour {{nom_parent}}, information importante concernant « {{nom_activite}} » ({{branche}}) : mise à jour prévue pour le {{date_limite}} à {{heure}} ({{lieu}}). Merci de prendre note."
+  },
+  {
+    id: "tpl_autorisation",
+    titre: "Demande d'autorisation parentale",
+    type: "autorisation_parentale",
+    contenu:
+      "Bonjour {{nom_parent}}, merci de nous transmettre l'autorisation parentale de {{nom_jeune}} ({{branche}}) pour « {{nom_activite}} » prévue le {{date_limite}} à {{lieu}}."
+  },
+  {
+    id: "tpl_urgent",
+    titre: "Information urgente",
+    type: "urgence",
+    contenu:
+      "URGENT — Bonjour {{nom_parent}}, message important du Groupe Obion concernant {{nom_jeune}} ({{branche}}) : rendez-vous le {{date_limite}} à {{heure}} ({{lieu}})."
+  },
+  {
+    id: "tpl_felicitations",
+    titre: "Félicitations et encouragements",
+    type: "encouragements",
+    contenu:
+      "Bonjour {{nom_parent}}, toute la maîtrise félicite et encourage {{nom_jeune}} ({{branche}}) pour son engagement lors de « {{nom_activite}} » ({{date_limite}})."
+  }
 ];
 
 function cloneSafe(obj) {
@@ -67,6 +161,9 @@ const defaultData = {
   cotisationPayments: {},
   activityPayments: {},
   activityInscriptions: {},
+  messageTemplates: DEFAULT_MESSAGE_TEMPLATES.map((t) => ({ ...t })),
+  communicationCampaigns: [],
+  reminderSchedules: [],
   settings: {
     cg_nom: "Chef de Groupe Obion",
     cg_tel: "",
@@ -122,6 +219,36 @@ function normalizePastoralFields(item, defaultAuth = "non_necessaire") {
   };
 }
 
+function normalizeParticipantConfig(rawItem) {
+  const cfg = rawItem && rawItem.participantsConfig && typeof rawItem.participantsConfig === "object"
+    ? rawItem.participantsConfig
+    : {};
+
+  let defaultMode = "all_group";
+  if (cfg.mode) {
+    defaultMode = cfg.mode;
+  } else if (rawItem && rawItem.cible === "cu_only") {
+    defaultMode = "chefs_only";
+  } else if (rawItem && rawItem.branche) {
+    defaultMode = "branches";
+  }
+
+  const branches = Array.isArray(cfg.branches)
+    ? cfg.branches.filter(Boolean)
+    : rawItem && rawItem.branche
+      ? [rawItem.branche]
+      : [];
+  const scoutIds = Array.isArray(cfg.scoutIds) ? cfg.scoutIds.filter(Boolean) : [];
+  const chefIds = Array.isArray(cfg.chefIds) ? cfg.chefIds.filter(Boolean) : [];
+
+  return {
+    mode: defaultMode,
+    branches,
+    scoutIds,
+    chefIds
+  };
+}
+
 function normalizeActivityDates(a) {
   const start = (a.date_debut || a.date || "").trim();
   const end = (a.date_fin || start || "").trim();
@@ -137,6 +264,7 @@ function normalizeActivityDates(a) {
     heure_fin: (a.heure_fin || "").trim(),
     lieu: (a.lieu || "").trim(),
     notes: (a.notes || "").trim(),
+    participantsConfig: normalizeParticipantConfig(a),
     ...normalizePastoralFields(a, defaultAuth)
   };
 }
@@ -156,6 +284,7 @@ function normalizeCampDates(c) {
     dates: c.dates || (start ? (end && end !== start ? `Du ${start} au ${end}` : start) : ""),
     lieu: (c.lieu || "").trim(),
     notes: (c.notes || "").trim(),
+    participantsConfig: normalizeParticipantConfig(c),
     ...normalizePastoralFields(c, "a_demander")
   };
 }
@@ -179,6 +308,11 @@ function normalizeDb(raw) {
     cotisationPayments: raw.cotisationPayments && typeof raw.cotisationPayments === "object" ? raw.cotisationPayments : {},
     activityPayments: raw.activityPayments && typeof raw.activityPayments === "object" ? raw.activityPayments : {},
     activityInscriptions: raw.activityInscriptions && typeof raw.activityInscriptions === "object" ? raw.activityInscriptions : {},
+    messageTemplates: Array.isArray(raw.messageTemplates) && raw.messageTemplates.length
+      ? raw.messageTemplates
+      : DEFAULT_MESSAGE_TEMPLATES.map((t) => ({ ...t })),
+    communicationCampaigns: Array.isArray(raw.communicationCampaigns) ? raw.communicationCampaigns : [],
+    reminderSchedules: Array.isArray(raw.reminderSchedules) ? raw.reminderSchedules : [],
     settings: {
       ...base.settings,
       ...(raw.settings || {}),
@@ -232,6 +366,26 @@ let tableSortStates = {
 };
 let conflictOverridePending = false;
 
+let commState = {
+  selectedTemplateId: DEFAULT_MESSAGE_TEMPLATES[0].id,
+  recipientMode: "all_parents",
+  selectedBranches: [],
+  selectedScoutIds: [],
+  selectedChefIds: [],
+  selectedActivityId: "",
+  selectedSingleParentKey: "",
+  debtType: "all",
+  dueDate: "",
+  scheduleDate: "",
+  customMessage: "",
+  activeCampaignId: null,
+  activeQueueIndex: 0,
+  historyFilterDate: "",
+  historyFilterBranch: "all",
+  historyFilterType: "all",
+  historyFilterRecipient: ""
+};
+
 function uid(prefix = "id") {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -256,6 +410,23 @@ function normalizeWaPhone(rawPhone) {
   if (digits.startsWith("00225")) return digits.slice(2);
   if (digits.startsWith("225")) return digits;
   return `225${digits}`;
+}
+
+function inspectPhoneNumber(rawPhone) {
+  const raw = String(rawPhone || "").trim();
+  if (!raw) {
+    return { valid: false, normalized: "", reason: "Numéro manquant" };
+  }
+  const digits = raw.replace(/[^0-9]/g, "");
+  let norm = digits;
+  if (norm.startsWith("00225")) norm = norm.slice(2);
+  else if (!norm.startsWith("225") && norm.length >= 8 && norm.length <= 10) {
+    norm = `225${norm}`;
+  }
+  if (norm.length < 10 || norm.length > 15) {
+    return { valid: false, normalized: "", reason: `Numéro invalide (${raw})` };
+  }
+  return { valid: true, normalized: norm, reason: "" };
 }
 
 function setSyncStatus(text, ok = true) {
@@ -523,7 +694,7 @@ function enhanceCollapsibleTable(tbodyId, titleText, countLabel) {
     wrap.appendChild(bodyDiv);
   }
 
-  const isOpen = Boolean(collapsibleStates[tbodyId]); // Fermé par défaut
+  const isOpen = Boolean(collapsibleStates[tbodyId]);
   const btn = document.getElementById(`collapse_btn_${tbodyId}`);
   const body = document.getElementById(`collapse_body_${tbodyId}`);
   if (btn) {
@@ -743,7 +914,12 @@ function getScopedChefs() {
 
 function getScopedCamps() {
   if (isCU() && currentUser.branche) {
-    return db.camps.filter((c) => c.type === "branche" && c.branche === currentUser.branche);
+    return db.camps.filter((c) => {
+      const cfg = normalizeParticipantConfig(c);
+      if (cfg.mode === "all_group" || cfg.mode === "all_scouts" || cfg.mode === "scouts_and_chefs") return true;
+      if (cfg.mode === "branches") return cfg.branches.includes(currentUser.branche);
+      return c.type === "branche" && c.branche === currentUser.branche;
+    });
   }
   return db.camps;
 }
@@ -753,11 +929,16 @@ function getScopedProgramme() {
     return db.activites;
   }
   if (isCU() && currentUser.branche) {
-    return db.activites.filter((a) =>
-      a.cible === "cu_only" ||
-      a.cible === "tous_chefs" ||
-      (a.branche && a.branche === currentUser.branche)
-    );
+    return db.activites.filter((a) => {
+      const cfg = normalizeParticipantConfig(a);
+      if (cfg.mode === "all_group" || cfg.mode === "all_scouts" || cfg.mode === "scouts_and_chefs" || cfg.mode === "chefs_only") return true;
+      if (cfg.mode === "branches") return cfg.branches.includes(currentUser.branche);
+      return (
+        a.cible === "cu_only" ||
+        a.cible === "tous_chefs" ||
+        (a.branche && a.branche === currentUser.branche)
+      );
+    });
   }
   return db.activites;
 }
@@ -902,6 +1083,7 @@ function renderAllViews() {
     renderPresencesHistory();
     renderMateriel();
     renderAnnonceRecipients();
+    renderCommunicationHub();
   }
   if (canManageFinances()) {
     renderFinances();
@@ -1648,21 +1830,101 @@ function getProgrammeAnnuelItems(cibleFilter = "all", categoryFilter = "all") {
   return combined;
 }
 
+/* --- RÉSOLUTION DES PARTICIPANTS D'UNE ACTIVITÉ / CAMP (PARTIE 2) --- */
+function getAllBranchesForSelection() {
+  const existing = new Set(ALL_BRANCH_LABELS);
+  (db.scouts || []).forEach((s) => {
+    if (s.branche) existing.add(String(s.branche).trim());
+  });
+  (db.chefs || []).forEach((c) => {
+    if (c.branche && c.branche !== "Groupe") existing.add(String(c.branche).trim());
+  });
+  return Array.from(existing);
+}
+
+function resolveParticipantsForActivity(item) {
+  const cfg = normalizeParticipantConfig(item);
+  const scouts = Array.isArray(db.scouts) ? db.scouts : [];
+  const chefs = Array.isArray(db.chefs) ? db.chefs : [];
+
+  let matchedScouts = [];
+  let matchedChefs = [];
+
+  switch (cfg.mode) {
+    case "all_group":
+      matchedScouts = [...scouts];
+      matchedChefs = [...chefs];
+      break;
+    case "all_scouts":
+      matchedScouts = [...scouts];
+      break;
+    case "chefs_only":
+      matchedChefs = [...chefs];
+      break;
+    case "scouts_and_chefs":
+      matchedScouts = [...scouts];
+      matchedChefs = [...chefs];
+      break;
+    case "branches": {
+      const brSet = new Set(cfg.branches);
+      matchedScouts = scouts.filter((s) => brSet.has(s.branche));
+      matchedChefs = chefs.filter((c) => brSet.has(c.branche));
+      break;
+    }
+    case "selected_individuals": {
+      const scSet = new Set(cfg.scoutIds);
+      const chSet = new Set(cfg.chefIds);
+      matchedScouts = scouts.filter((s) => scSet.has(s.id));
+      matchedChefs = chefs.filter((c) => chSet.has(c.id));
+      break;
+    }
+    default:
+      matchedScouts = [...scouts];
+      matchedChefs = [...chefs];
+  }
+
+  const uniqueScouts = Array.from(new Map(matchedScouts.map((s) => [s.id, s])).values());
+  const uniqueChefs = Array.from(new Map(matchedChefs.map((c) => [c.id, c])).values());
+
+  return {
+    config: cfg,
+    scouts: uniqueScouts,
+    chefs: uniqueChefs,
+    totalCount: uniqueScouts.length + uniqueChefs.length
+  };
+}
+
+function describeParticipantConfig(item) {
+  const resolved = resolveParticipantsForActivity(item);
+  const cfg = resolved.config;
+  if (cfg.mode === "all_group") return `Tous les membres Obion (${resolved.totalCount})`;
+  if (cfg.mode === "all_scouts") return `Tous les jeunes (${resolved.scouts.length})`;
+  if (cfg.mode === "chefs_only") return `Chefs uniquement (${resolved.chefs.length})`;
+  if (cfg.mode === "scouts_and_chefs") return `Jeunes & Chefs (${resolved.scouts.length}J / ${resolved.chefs.length}C)`;
+  if (cfg.mode === "branches") {
+    const brLabel = cfg.branches.length ? cfg.branches.join(", ") : item.branche || "Branches";
+    return `Branches : ${brLabel} (${resolved.totalCount})`;
+  }
+  if (cfg.mode === "selected_individuals") {
+    return `Sélection individuelle (${resolved.scouts.length}J / ${resolved.chefs.length}C)`;
+  }
+  return `Participants (${resolved.totalCount})`;
+}
+
 /* --- DÉTECTION DES CONFLITS DE PROGRAMMATION & DATES ALTERNATIVES --- */
 function getItemConcernedBranches(item) {
-  if (item.cible === "cg_only" || item.cible === "cu_only") {
-    return item.branche ? [item.branche] : [];
-  }
-  if (item.branche && BRANCHES.includes(item.branche)) {
+  const cfg = normalizeParticipantConfig(item);
+  if (cfg.mode === "branches" && cfg.branches.length) return cfg.branches;
+  if (cfg.mode === "chefs_only") return [];
+  if (item.branche && ALL_BRANCH_LABELS.includes(item.branche)) {
     return [item.branche];
   }
   return [...BRANCHES];
 }
 
 function getItemParticipantIds(item) {
-  const branches = getItemConcernedBranches(item);
-  if (!branches.length) return [];
-  return db.scouts.filter((s) => branches.includes(s.branche)).map((s) => s.id);
+  const resolved = resolveParticipantsForActivity(item);
+  return resolved.scouts.map((s) => s.id);
 }
 
 function addDaysToIso(isoDate, days) {
@@ -1834,7 +2096,7 @@ function checkAndNotifyAumonierOnChange(prevItem, nextItem, isCreation) {
         category: catLabel,
         eventType: "Création",
         summary: `Nouvelle activité (${catLabel}) : ${nextItem.titre}`,
-        details: `Période : ${formatActivityPeriod(nextItem)} · Lieu : ${nextItem.lieu || "Non précisé"} · Branches : ${nextItem.branche || "Groupe"}`
+        details: `Période : ${formatActivityPeriod(nextItem)} · Lieu : ${nextItem.lieu || "Non précisé"} · Participants : ${describeParticipantConfig(nextItem)}`
       });
     }
     return;
@@ -2006,7 +2268,7 @@ function openPastoralModal(itemId) {
       <div style="margin-top:6px;">
         <strong>Période :</strong> ${escapeHtml(formatActivityPeriod(item))} ·
         <strong>Lieu :</strong> ${escapeHtml(item.lieu || "Non précisé")} ·
-        <strong>Branches :</strong> ${escapeHtml(item.branche || "Groupe entier")}
+        <strong>Participants :</strong> ${escapeHtml(describeParticipantConfig(item))}
       </div>
       <div style="margin-top:4px; font-size:0.78rem; color:#475569;">
         ℹ️ L'avis pastoral de l'Aumônier et l'autorisation officielle de sortie/camp font l'objet de deux suivis distincts.
@@ -2295,8 +2557,10 @@ function renderSmartCalendarViews(items) {
               <strong>${escapeHtml(it.titre)}</strong>
               <span class="badge badge-gray" style="margin-left:6px;">${escapeHtml(formatActivityPeriod(it))}</span>
               ${it.lieu ? `<span style="font-size:0.8rem; color:#475569; margin-left:6px;">📍 ${escapeHtml(it.lieu)}</span>` : ""}
+              <span class="badge badge-blue" style="margin-left:6px;">${escapeHtml(describeParticipantConfig(it))}</span>
             </div>
             <div class="actions-row">
+              ${!isAumonier() ? `<button type="button" class="btn btn-sm btn-success" onclick="triggerConvocationsForItem('${it.id}')">📣 Convoquer</button>` : ""}
               ${(isAumonier() || isCG()) ? `<button type="button" class="btn btn-sm btn-secondary" onclick="openPastoralModal('${it.id}')">🕊️ Avis / Suivi</button>` : ""}
               ${canEditProgrammeItem(it) ? `
                 <button type="button" class="btn btn-sm btn-secondary" onclick="${it.typeItem === "camp" ? `openCampModal('${it.id}')` : `openActiviteModal('${it.id}')`}">Reprogrammer</button>
@@ -2337,12 +2601,6 @@ function renderProgrammeAnnuel() {
   const categoryFilter = document.getElementById("filterActiviteCategorie")?.value || "all";
   const list = getProgrammeAnnuelItems(cibleFilter, categoryFilter);
 
-  const cibleBadges = {
-    cg_only: `<span class="badge badge-purple">CG seul</span>`,
-    cu_only: `<span class="badge badge-amber">CU seul</span>`,
-    tous_chefs: `<span class="badge badge-green">Tous les chefs</span>`
-  };
-
   const tbody = document.getElementById("activitesTableBody");
   const table = tbody ? tbody.closest("table") : null;
 
@@ -2362,7 +2620,7 @@ function renderProgrammeAnnuel() {
         <th>Période / Dates</th>
         <th>Catégorie & Intitulé</th>
         <th>Lieu & Responsable</th>
-        <th>Cible / Branches</th>
+        <th>Participants & Convocations</th>
         <th>Avis Pastoral & Autorisation</th>
         <th>Actions</th>
       `;
@@ -2382,10 +2640,7 @@ function renderProgrammeAnnuel() {
     const catMeta = getCategoryMeta(item.categorie);
     const opinionMeta = getPastoralOpinionMeta(item.avisStatut);
     const authMeta = getOfficialAuthMeta(item.autorisationStatut);
-
-    const cibleHtml = isCamp
-      ? `<span class="badge badge-blue">Camp ${escapeHtml(item.campType)}</span>`
-      : `${cibleBadges[item.cible] || escapeHtml(item.cible || "-")}`;
+    const participantSummary = describeParticipantConfig(item);
 
     const avisBadgeHtml = opinionMeta
       ? `<span class="badge ${opinionMeta.badge}">🕊️ ${escapeHtml(opinionMeta.label)}</span>`
@@ -2414,8 +2669,8 @@ function renderProgrammeAnnuel() {
           ${item.notes ? `<div style="font-size:0.78rem; color:var(--muted);">${escapeHtml(item.notes)}</div>` : ""}
         </td>
         <td>
-          ${cibleHtml}
-          ${item.branche ? `<span class="badge badge-blue">${escapeHtml(item.branche)}</span>` : `<span class="badge badge-gray">Groupe entier</span>`}
+          <span class="badge badge-blue">${escapeHtml(participantSummary)}</span>
+          ${!isAumonier() ? `<div style="margin-top:4px;"><button type="button" class="btn btn-sm btn-success" onclick="triggerConvocationsForItem('${item.id}')">📣 Préparer convocations</button></div>` : ""}
         </td>
         <td>
           ${avisBadgeHtml}
@@ -2444,6 +2699,110 @@ function renderProgrammeAnnuel() {
 
   enhanceCollapsibleTable("activitesTableBody", "Programme annuel (4 catégories)", `${list.length} activité(s)`);
   renderSmartCalendarViews(list);
+}
+
+/* --- SÉLECTEUR UNIVERSEL DE PARTICIPANTS POUR ACTIVITÉS & CAMPS (PARTIE 2) --- */
+function buildParticipantSelectorHtml(rawItem) {
+  const cfg = normalizeParticipantConfig(rawItem);
+  const branches = getAllBranchesForSelection();
+  const scouts = db.scouts || [];
+  const chefs = db.chefs || [];
+
+  return `
+    <div style="border:1px solid #cbd5e1; background:#f8fafc; border-radius:8px; padding:10px; margin:10px 0;">
+      <div style="font-weight:700; color:#1b4332; margin-bottom:8px;">
+        👥 Personnes concernées & Convocations (indépendant de la catégorie d'activité)
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>Périmètre des participants *</label>
+          <select id="part_cfg_mode" onchange="toggleParticipantSubSelectors()">
+            <option value="all_group" ${cfg.mode === "all_group" ? "selected" : ""}>Tous les membres du Groupe Obion</option>
+            <option value="all_scouts" ${cfg.mode === "all_scouts" ? "selected" : ""}>Tous les jeunes</option>
+            <option value="chefs_only" ${cfg.mode === "chefs_only" ? "selected" : ""}>Les chefs uniquement</option>
+            <option value="scouts_and_chefs" ${cfg.mode === "scouts_and_chefs" ? "selected" : ""}>Les jeunes et les chefs</option>
+            <option value="branches" ${cfg.mode === "branches" ? "selected" : ""}>Une ou plusieurs branches</option>
+            <option value="selected_individuals" ${cfg.mode === "selected_individuals" ? "selected" : ""}>Jeunes et/ou chefs sélectionnés individuellement</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Préparer les convocations après enregistrement</label>
+          <select id="part_prepare_convoc_now">
+            <option value="yes" selected>Oui — Préparer les messages WhatsApp</option>
+            <option value="no">Non — Enregistrer uniquement l'activité</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="part_branches_box" style="display:${cfg.mode === "branches" ? "block" : "none"}; margin-top:6px;">
+        <label>Branches concernées (Routier, Cheminot, Troupier, Louveteau, Oisillons...)</label>
+        <div style="display:flex; flex-wrap:wrap; gap:10px; padding:6px; background:#fff; border:1px solid #e2e8f0; border-radius:6px;">
+          ${branches.map((b) => {
+            const chk = cfg.branches.includes(b);
+            return `<label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
+              <input type="checkbox" class="part-branch-chk" value="${escapeHtml(b)}" ${chk ? "checked" : ""}>
+              ${escapeHtml(b)}
+            </label>`;
+          }).join("")}
+        </div>
+      </div>
+
+      <div id="part_individuals_box" style="display:${cfg.mode === "selected_individuals" ? "block" : "none"}; margin-top:8px;">
+        <div class="form-row">
+          <div class="form-group">
+            <label>Jeunes sélectionnés individuellement (${scouts.length})</label>
+            <div style="max-height:120px; overflow-y:auto; background:#fff; border:1px solid #e2e8f0; border-radius:6px; padding:6px;">
+              ${scouts.map((s) => {
+                const chk = cfg.scoutIds.includes(s.id);
+                return `<label style="display:flex; align-items:center; gap:5px; font-size:0.82rem; cursor:pointer;">
+                  <input type="checkbox" class="part-scout-chk" value="${escapeHtml(s.id)}" ${chk ? "checked" : ""}>
+                  ${escapeHtml(s.nom)} ${escapeHtml(s.prenom)} (${escapeHtml(s.branche)})
+                </label>`;
+              }).join("")}
+            </div>
+          </div>
+          <div class="form-group">
+            <label>Chefs sélectionnés individuellement (${chefs.length})</label>
+            <div style="max-height:120px; overflow-y:auto; background:#fff; border:1px solid #e2e8f0; border-radius:6px; padding:6px;">
+              ${chefs.map((c) => {
+                const chk = cfg.chefIds.includes(c.id);
+                return `<label style="display:flex; align-items:center; gap:5px; font-size:0.82rem; cursor:pointer;">
+                  <input type="checkbox" class="part-chef-chk" value="${escapeHtml(c.id)}" ${chk ? "checked" : ""}>
+                  ${escapeHtml(c.nom)} (${escapeHtml(c.branche || "Groupe")})
+                </label>`;
+              }).join("")}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function toggleParticipantSubSelectors() {
+  const mode = document.getElementById("part_cfg_mode")?.value || "all_group";
+  const brBox = document.getElementById("part_branches_box");
+  const indBox = document.getElementById("part_individuals_box");
+  if (brBox) brBox.style.display = mode === "branches" ? "block" : "none";
+  if (indBox) indBox.style.display = mode === "selected_individuals" ? "block" : "none";
+}
+
+function readParticipantConfigFromForm(fallbackBranche = "") {
+  const mode = document.getElementById("part_cfg_mode")?.value || "all_group";
+  const branches = Array.from(document.querySelectorAll(".part-branch-chk:checked")).map((el) => el.value);
+  const scoutIds = Array.from(document.querySelectorAll(".part-scout-chk:checked")).map((el) => el.value);
+  const chefIds = Array.from(document.querySelectorAll(".part-chef-chk:checked")).map((el) => el.value);
+  const prepareNow = (document.getElementById("part_prepare_convoc_now")?.value || "yes") === "yes";
+
+  return {
+    config: {
+      mode,
+      branches: mode === "branches" ? (branches.length ? branches : (fallbackBranche ? [fallbackBranche] : [])) : branches,
+      scoutIds,
+      chefIds
+    },
+    prepareNow
+  };
 }
 
 function toggleActiviteDurationMode() {
@@ -2525,7 +2884,7 @@ function openActiviteModal(id = null) {
       </div>
       <div class="form-row">
         <div class="form-group">
-          <label>Cible</label>
+          <label>Visibilité maîtrise</label>
           <select id="act_cible">
             <option value="tous_chefs" ${!existing || existing.cible === "tous_chefs" ? "selected" : ""}>Tous les chefs / Groupe</option>
             <option value="cu_only" ${existing && existing.cible === "cu_only" ? "selected" : ""}>CU uniquement</option>
@@ -2533,10 +2892,10 @@ function openActiviteModal(id = null) {
           </select>
         </div>
         <div class="form-group">
-          <label>Branche (si ciblée)</label>
+          <label>Branche principale (optionnel)</label>
           <select id="act_branche">
-            <option value="">Toutes / Groupe</option>
-            ${BRANCHES.map((b) => `<option value="${b}" ${existing && existing.branche === b ? "selected" : ""}>${b}</option>`).join("")}
+            <option value="">Toutes / Multi-branches</option>
+            ${ALL_BRANCH_LABELS.map((b) => `<option value="${b}" ${existing && existing.branche === b ? "selected" : ""}>${b}</option>`).join("")}
           </select>
         </div>
         <div class="form-group">
@@ -2557,6 +2916,7 @@ function openActiviteModal(id = null) {
           </select>
         </div>` : ""}
       </div>
+      ${buildParticipantSelectorHtml(existing)}
       <div class="form-group"><label>Notes / Observations</label><textarea id="act_notes">${escapeHtml(existing ? existing.notes : "")}</textarea></div>
       <div id="scheduleConflictAlertBox"></div>
       <div class="actions-row">
@@ -2586,6 +2946,9 @@ async function saveActivite(e, id) {
     return;
   }
 
+  const brancheVal = document.getElementById("act_branche").value;
+  const { config: participantsConfig, prepareNow } = readParticipantConfigFromForm(brancheVal);
+
   const defaultAuth = (categorie === "sortie" || categorie === "camp") ? "a_demander" : "non_necessaire";
   const authStatut = isCG() && document.getElementById("act_autorisation_statut")
     ? document.getElementById("act_autorisation_statut").value
@@ -2603,15 +2966,16 @@ async function saveActivite(e, id) {
     heure_debut: document.getElementById("act_heure_debut").value,
     heure_fin: document.getElementById("act_heure_fin").value,
     cible: document.getElementById("act_cible").value,
-    branche: document.getElementById("act_branche").value,
+    branche: brancheVal,
     tarif: isAumonier() ? (prev ? prev.tarif : 0) : Number(document.getElementById("act_tarif").value || 0),
     responsable: document.getElementById("act_responsable").value.trim(),
     statutPlanification: document.getElementById("act_statut_planif").value,
     autorisationStatut: authStatut,
-    notes: document.getElementById("act_notes").value.trim()
+    notes: document.getElementById("act_notes").value.trim(),
+    participantsConfig
   });
+  payload.participantsConfig = participantsConfig;
 
-  // Vérification des conflits de programmation sur l'ensemble des activités et camps
   const conflicts = detectScheduleConflicts(payload);
   let auditSuffix = "";
   if (conflicts.length > 0) {
@@ -2632,14 +2996,22 @@ async function saveActivite(e, id) {
 
   checkAndNotifyAumonierOnChange(prev, payload, !id);
 
-  if (id) db.activites = db.activites.map((a) => (a.id === id ? payload : a));
+  if (id) db.activites = db.activites.map((a) => (a.id === id ? { ...a, ...payload, id: a.id } : a));
   else db.activites.unshift(payload);
+
+  if (prepareNow && !isAumonier()) {
+    prepareConvocationsForSavedActivity(payload);
+  }
 
   closeModal();
   await persistDb(
     id ? "Reprogrammation / Modification activité" : "Ajout activité",
-    `${payload.titre} (${formatActivityPeriod(payload)})${auditSuffix}`
+    `${payload.titre} (${formatActivityPeriod(payload)} · ${describeParticipantConfig(payload)})${auditSuffix}`
   );
+
+  if (prepareNow && !isAumonier()) {
+    switchTab("annonces");
+  }
 }
 
 async function deleteActivite(id) {
@@ -2673,7 +3045,7 @@ function printProgrammeAnnuel() {
           <th style="border:1px solid #333; padding:6px;">Catégorie</th>
           <th style="border:1px solid #333; padding:6px;">Nom / Intitulé</th>
           <th style="border:1px solid #333; padding:6px;">Lieu</th>
-          <th style="border:1px solid #333; padding:6px;">Branches</th>
+          <th style="border:1px solid #333; padding:6px;">Participants</th>
           <th style="border:1px solid #333; padding:6px;">Avis & Autorisation</th>
         </tr>
       </thead>
@@ -2684,7 +3056,7 @@ function printProgrammeAnnuel() {
             <td style="border:1px solid #333; padding:6px;">${escapeHtml(getCategoryMeta(item.categorie).label)}</td>
             <td style="border:1px solid #333; padding:6px;">${escapeHtml(item.titre)}</td>
             <td style="border:1px solid #333; padding:6px;">${escapeHtml(item.lieu || "-")}</td>
-            <td style="border:1px solid #333; padding:6px;">${escapeHtml(item.branche || "Groupe")}</td>
+            <td style="border:1px solid #333; padding:6px;">${escapeHtml(describeParticipantConfig(item))}</td>
             <td style="border:1px solid #333; padding:6px;">
               Avis : ${escapeHtml(getPastoralOpinionMeta(item.avisStatut)?.label || "En attente")}<br>
               Auth. : ${escapeHtml(getOfficialAuthMeta(item.autorisationStatut).label)}
@@ -2697,7 +3069,7 @@ function printProgrammeAnnuel() {
   `);
 }
 
-/* 5. CAMPS (SYNCHRONISÉS AVEC PROGRAMME ANNUEL, CONFLITS, AVIS PASTORAL & AUTORISATION) */
+/* 5. CAMPS (SYNCHRONISÉS AVEC PROGRAMME ANNUEL, CONVOCATIONS, CONFLITS, AVIS PASTORAL & AUTORISATION) */
 function renderCamps() {
   const scopeEl = document.getElementById("filterCampScope");
   const scope = scopeEl ? scopeEl.value : "all";
@@ -2711,7 +3083,7 @@ function renderCamps() {
     if (theadRow) {
       theadRow.innerHTML = `
         <th>Nom du camp</th>
-        <th>Type / Branche</th>
+        <th>Participants / Branche</th>
         <th>Dates / Période</th>
         <th>Lieu</th>
         <th>Supervision & Suivi Pastoral</th>
@@ -2734,8 +3106,7 @@ function renderCamps() {
       <tr>
         <td><strong>${escapeHtml(c.nom)}</strong></td>
         <td>
-          <span class="badge badge-blue">${escapeHtml(c.type)}</span>
-          ${c.branche ? `<span class="badge badge-gray">${escapeHtml(c.branche)}</span>` : ""}
+          <span class="badge badge-blue">${escapeHtml(describeParticipantConfig(c))}</span>
         </td>
         <td>${escapeHtml(formatActivityPeriod(c))}</td>
         <td>${escapeHtml(c.lieu || "-")}</td>
@@ -2750,6 +3121,7 @@ function renderCamps() {
         <td>${isAumonier() ? "-" : formatMoney(c.frais || 0)}</td>
         <td>
           <div class="actions-row">
+            ${!isAumonier() ? `<button type="button" class="btn btn-sm btn-success" onclick="triggerConvocationsForItem('${c.id}')">📣 Convoquer</button>` : ""}
             ${(isAumonier() || isCG()) ? `<button type="button" class="btn btn-sm btn-accent" onclick="openPastoralModal('${c.id}')">🕊️ Pastoral</button>` : ""}
             ${!isAumonier() ? `<button type="button" class="btn btn-sm btn-secondary" onclick="printAutorisationCamp('${c.id}')">📄 Autorisation</button>` : ""}
             ${canManageStructure() ? `
@@ -2790,17 +3162,17 @@ function openCampModal(id = null) {
       </div>
       <div class="form-row">
         <div class="form-group">
-          <label>Type</label>
+          <label>Type de camp</label>
           <select id="cp_type" onchange="toggleCampBrancheInput()">
-            <option value="branche" ${!existing || existing.type === "branche" ? "selected" : ""}>Camp de branche</option>
+            <option value="branche" ${!existing || existing.type === "branche" ? "selected" : ""}>Camp de branche(s)</option>
             <option value="groupe" ${existing && existing.type === "groupe" ? "selected" : ""}>Camp de groupe</option>
             <option value="national" ${existing && existing.type === "national" ? "selected" : ""}>Camp national</option>
           </select>
         </div>
         <div class="form-group" id="cp_branche_wrap">
-          <label>Branche</label>
+          <label>Branche principale</label>
           <select id="cp_branche">
-            ${BRANCHES.map((b) => `<option value="${b}" ${existing && existing.branche === b ? "selected" : ""}>${b}</option>`).join("")}
+            ${ALL_BRANCH_LABELS.map((b) => `<option value="${b}" ${existing && existing.branche === b ? "selected" : ""}>${b}</option>`).join("")}
           </select>
         </div>
         <div class="form-group"><label>Frais / Prix fixé (FCFA)</label><input type="number" id="cp_frais" min="0" value="${existing ? Number(existing.frais || 0) : 0}"></div>
@@ -2829,6 +3201,7 @@ function openCampModal(id = null) {
           </select>
         </div>
       </div>
+      ${buildParticipantSelectorHtml(existing)}
       <div class="form-group"><label>Notes / Observations</label><textarea id="cp_notes">${escapeHtml(existing ? existing.notes : "")}</textarea></div>
       <div id="scheduleConflictAlertBox"></div>
       <div class="actions-row">
@@ -2861,6 +3234,8 @@ async function saveCamp(e, id) {
   const prev = prevRaw ? normalizeCampDates(prevRaw) : null;
   const datesLabel = dateFin !== dateDebut ? `Du ${dateDebut} au ${dateFin}` : dateDebut;
   const nom = document.getElementById("cp_nom").value.trim();
+  const brancheVal = type === "branche" ? document.getElementById("cp_branche").value : "";
+  const { config: participantsConfig, prepareNow } = readParticipantConfigFromForm(brancheVal);
 
   const payload = normalizeCampDates({
     ...(prev || {}),
@@ -2868,7 +3243,7 @@ async function saveCamp(e, id) {
     nom,
     titre: nom,
     type,
-    branche: type === "branche" ? document.getElementById("cp_branche").value : "",
+    branche: brancheVal,
     frais: Number(document.getElementById("cp_frais").value || 0),
     date_debut: dateDebut,
     date_fin: dateFin,
@@ -2880,8 +3255,10 @@ async function saveCamp(e, id) {
     responsable: document.getElementById("cp_superviseurs").value.trim(),
     autorisationStatut: document.getElementById("cp_autorisation_statut").value,
     statutPlanification: document.getElementById("cp_statut_planif").value,
-    notes: document.getElementById("cp_notes").value.trim()
+    notes: document.getElementById("cp_notes").value.trim(),
+    participantsConfig
   });
+  payload.participantsConfig = participantsConfig;
 
   const conflicts = detectScheduleConflicts({ ...payload, titre: payload.nom });
   let auditSuffix = "";
@@ -2907,14 +3284,22 @@ async function saveCamp(e, id) {
     !id
   );
 
-  if (id) db.camps = db.camps.map((c) => (c.id === id ? payload : c));
+  if (id) db.camps = db.camps.map((c) => (c.id === id ? { ...c, ...payload, id: c.id } : c));
   else db.camps.unshift(payload);
+
+  if (prepareNow && !isAumonier()) {
+    prepareConvocationsForSavedActivity(payload);
+  }
 
   closeModal();
   await persistDb(
     id ? "Reprogrammation / Modification camp" : "Création camp",
-    `${payload.nom} (${datesLabel})${auditSuffix}`
+    `${payload.nom} (${datesLabel} · ${describeParticipantConfig(payload)})${auditSuffix}`
   );
+
+  if (prepareNow && !isAumonier()) {
+    switchTab("annonces");
+  }
 }
 
 async function deleteCamp(id) {
@@ -2945,7 +3330,7 @@ function printAutorisationCamp(campId) {
     ${getPrintHeaderWithSideLogos("AUTORISATION PARENTALE — GROUPE OBION", camp.nom)}
     <p style="margin:12px 0;">Je soussigné(e), parent / tuteur légal, autorise mon enfant à participer au camp :</p>
     <p><strong>Camp :</strong> ${escapeHtml(camp.nom)}</p>
-    <p><strong>Type / Branche :</strong> ${escapeHtml(camp.type)} ${camp.branche ? "— " + escapeHtml(camp.branche) : ""}</p>
+    <p><strong>Participants :</strong> ${escapeHtml(describeParticipantConfig(camp))}</p>
     <p><strong>Dates :</strong> ${escapeHtml(formatActivityPeriod(camp))}</p>
     <p><strong>Lieu :</strong> ${escapeHtml(camp.lieu || "À préciser")}</p>
     <p><strong>Supervision :</strong> ${escapeHtml(camp.superviseurs || "Chefs du Groupe OBION")}</p>
@@ -4341,220 +4726,1287 @@ function printPointMensuel() {
   `);
 }
 
-/* 9. ANNONCES PARENTS */
-function applyAnnonceTemplate() {
-  if (isAumonier()) return;
-  const tplEl = document.getElementById("annonceTemplate");
-  if (!tplEl) return;
-  const tpl = tplEl.value;
-  const br = document.getElementById("annonceBrancheSelect").value;
-  const scoutId = document.getElementById("annonceScoutSelect").value;
-  const sc = db.scouts.find((x) => x.id === scoutId);
-  const jeuneNom = sc ? `${sc.prenom} ${sc.nom}` : "votre enfant";
-  const mensMontant = formatMoney(db.settings.cot_mens_j ?? 1000);
+/* ============================================================================
+   9. COMMUNICATION CENTRALISÉE, RAPPELS COTISATIONS, MODÈLES & WHATSAPP (PARTIE 1)
+   ============================================================================ */
+function formatCurrencyAmount(val) {
+  const num = Number(val || 0);
+  if (!num || num <= 0) return "";
+  return `${num.toLocaleString("fr-FR")} FCFA`;
+}
 
-  const presets = {
-    cotisation_mensuelle: `Bonjour chers parents (Groupe OBION), nous vous informons de la mise en place / du suivi de la cotisation mensuelle des jeunes (${mensMontant}). Merci pour votre accompagnement.`,
-    eglise_tenue: `Bonjour chers parents (Groupe OBION), lors de notre prochaine activité à l'église, tous les jeunes doivent impérativement être en tenue scoute complète. Merci de bien le préparer.`,
-    tenue_manquante: `Bonjour chers parents (Groupe OBION), nous signalons que ${jeuneNom} n'a pas encore de tenue scoute complète. Merci de prévoir de régulariser cela afin qu'il/elle soit prêt(e) pour les activités.`,
-    nouvelles_regles: `Bonjour chers parents (Groupe OBION), de nouvelles consignes de vie et d'organisation ont été arrêtées pour ${isCU() ? "la branche " + br : "le groupe"}. Merci de veiller à leur bonne application.`,
-    libre: ""
+function renderDynamicMessage(templateText, context = {}) {
+  const vars = {
+    nom_parent: String(context.nom_parent || "").trim(),
+    nom_jeune: String(context.nom_jeune || "").trim(),
+    branche: String(context.branche || "").trim(),
+    montant_du: String(context.montant_du || "").trim(),
+    date_limite: String(context.date_limite || "").trim(),
+    nom_activite: String(context.nom_activite || "").trim(),
+    lieu: String(context.lieu || "").trim(),
+    heure: String(context.heure || "").trim()
   };
 
-  const area = document.getElementById("annonceTextArea");
-  if (area && tpl !== "libre") {
-    area.value = presets[tpl] || "";
+  let output = String(templateText || "");
+  Object.entries(vars).forEach(([key, value]) => {
+    const regex = new RegExp(`\\{\\{\\s*${key}\\s*\\}\\}`, "gi");
+    output = output.replace(regex, value);
+  });
+
+  output = output.replace(/\{\{[^}]*\}\}/g, "");
+  output = output
+    .replace(/\(\s*\)/g, "")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/:\s*([.;!?]|$)/g, "$1")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  return output;
+}
+
+function getScoutUnpaidBreakdown(scout, cotTypeFilter = "all") {
+  const items = [];
+  const currentMonth =
+    document.getElementById("financeMonthPicker")?.value ||
+    new Date().toISOString().slice(0, 7);
+
+  if (cotTypeFilter === "all" || cotTypeFilter === "nationale") {
+    const mntNat = Number((db.settings && db.settings.cot_j_total) ?? 2500);
+    const isNatPaid = scout.cotisation_annuelle === "paye";
+    if (!isNatPaid && mntNat > 0) {
+      items.push({
+        kind: "nationale",
+        label: "Cotisation nationale",
+        due: mntNat,
+        paid: 0,
+        remaining: mntNat
+      });
+    }
   }
+
+  if (cotTypeFilter === "all" || cotTypeFilter === "mensuelle") {
+    const mntMensDefault = Number((db.settings && db.settings.cot_mens_j) ?? 1000);
+    const mensOptions = [
+      { id: `mens_${currentMonth}`, label: `Cotisation mensuelle (${currentMonth})`, montant: mntMensDefault },
+      ...((db.cotisationsCustom || []).map((c) => ({
+        id: c.id,
+        label: c.titre || "Cotisation",
+        montant: Number(c.montant || 0)
+      })))
+    ];
+
+    mensOptions.forEach((opt) => {
+      const paidKey = `${opt.id}__${scout.id}`;
+      const isPaid = Boolean((db.cotisationPayments || {})[paidKey]);
+      if (!isPaid && opt.montant > 0) {
+        items.push({
+          kind: "mensuelle",
+          label: opt.label,
+          due: opt.montant,
+          paid: 0,
+          remaining: opt.montant
+        });
+      }
+    });
+  }
+
+  if (cotTypeFilter === "all" || cotTypeFilter === "activite") {
+    const paidActs = getPaidActivitiesList();
+    paidActs.forEach((act) => {
+      const rec = getParticipantRecord(act.id, scout.id, act.price);
+      if (rec && rec.inscribed && rec.reste > 0) {
+        items.push({
+          kind: "activite",
+          label: act.title,
+          due: rec.montant_du,
+          paid: rec.totalPaye,
+          remaining: rec.reste
+        });
+      }
+    });
+  }
+
+  const totalRemaining = items.reduce((sum, it) => sum + Number(it.remaining || 0), 0);
+  return {
+    items,
+    totalRemaining,
+    hasDebt: totalRemaining > 0,
+    summaryText: items.map((i) => `${i.label}: ${formatCurrencyAmount(i.remaining)}`).join(" | ")
+  };
+}
+
+function buildRecipientEntries({
+  mode = "all_parents",
+  branches = [],
+  scoutIds = [],
+  chefIds = [],
+  activityId = "",
+  singleParentKey = "",
+  debtType = "all",
+  dueDate = "",
+  activityContext = null
+}) {
+  const scouts = getScopedScouts();
+  const chefs = getScopedChefs();
+
+  let targetScouts = [];
+  let targetChefs = [];
+  const scoutDebtMap = new Map();
+
+  if (mode === "all_parents") {
+    targetScouts = [...scouts];
+  } else if (mode === "one_branch") {
+    const br = branches[0] || "";
+    targetScouts = scouts.filter((s) => s.branche === br);
+  } else if (mode === "multi_branch") {
+    const setBr = new Set(branches);
+    targetScouts = scouts.filter((s) => setBr.has(s.branche));
+  } else if (mode === "selected_scouts") {
+    const setIds = new Set(scoutIds);
+    targetScouts = scouts.filter((s) => setIds.has(s.id));
+  } else if (mode === "debtors") {
+    scouts.forEach((s) => {
+      const debt = getScoutUnpaidBreakdown(s, debtType);
+      if (debt.hasDebt) {
+        targetScouts.push(s);
+        scoutDebtMap.set(s.id, debt);
+      }
+    });
+  } else if (mode === "chefs_only") {
+    targetChefs = chefIds.length
+      ? chefs.filter((c) => chefIds.includes(c.id))
+      : [...chefs];
+  } else if (mode === "activity_linked") {
+    const actObj =
+      activityContext ||
+      (activityId ? findProgrammeItemAnyStore(activityId)?.raw : null);
+    if (actObj) {
+      const resolved = resolveParticipantsForActivity(actObj);
+      targetScouts = resolved.scouts;
+      targetChefs = resolved.chefs;
+      activityContext = actObj;
+    }
+  } else if (mode === "single_parent") {
+    targetScouts = scouts.filter((s) => {
+      const key = `${String(s.parent_tel || "").trim()}__${String(s.parent_nom || "").trim()}`;
+      return key === singleParentKey;
+    });
+  }
+
+  const parentGroups = new Map();
+  const invalidContacts = [];
+
+  targetScouts.forEach((sc) => {
+    const phoneInfo = inspectPhoneNumber(sc.parent_tel);
+    const parentName = String(sc.parent_nom || "").trim() || `Parent de ${sc.prenom} ${sc.nom}`;
+    const groupKey = phoneInfo.valid
+      ? `phone_${phoneInfo.normalized}__${parentName.toLowerCase()}`
+      : `invalid_scout_${sc.id}`;
+
+    if (!phoneInfo.valid) {
+      invalidContacts.push({
+        recipientType: "parent",
+        name: parentName,
+        scoutName: `${sc.prenom} ${sc.nom}`,
+        branche: sc.branche,
+        rawPhone: sc.parent_tel || "",
+        reason: phoneInfo.reason
+      });
+    }
+
+    const debtInfo = scoutDebtMap.get(sc.id) || getScoutUnpaidBreakdown(sc, debtType);
+
+    if (!parentGroups.has(groupKey)) {
+      parentGroups.set(groupKey, {
+        id: `rcp_parent_${groupKey}`,
+        recipientType: "parent",
+        parentName,
+        phoneRaw: sc.parent_tel || "",
+        phoneNormalized: phoneInfo.normalized,
+        phoneValid: phoneInfo.valid,
+        phoneReason: phoneInfo.reason,
+        scouts: [],
+        totalDue: 0,
+        branches: new Set()
+      });
+    }
+
+    const grp = parentGroups.get(groupKey);
+    grp.scouts.push({
+      id: sc.id,
+      nom: sc.nom,
+      prenom: sc.prenom,
+      fullName: `${sc.prenom} ${sc.nom}`.trim(),
+      branche: sc.branche || "",
+      remainingDue: debtInfo.totalRemaining,
+      debtDetails: debtInfo.summaryText
+    });
+    grp.branches.add(sc.branche || "");
+    grp.totalDue += Number(debtInfo.totalRemaining || 0);
+  });
+
+  const entries = [];
+
+  parentGroups.forEach((grp) => {
+    const joinedJeunesNames = grp.scouts.map((x) => x.fullName).join(", ");
+    const joinedBranches = Array.from(grp.branches).filter(Boolean).join(", ");
+    const actTitle = activityContext ? (activityContext.titre || activityContext.nom || "") : "";
+    const actLieu = activityContext ? (activityContext.lieu || "") : "";
+    const actHeure = activityContext ? (activityContext.heure_debut || "") : "";
+    const effectiveDate =
+      dueDate ||
+      (activityContext ? (activityContext.date_debut || activityContext.date || "") : "");
+
+    entries.push({
+      id: grp.id,
+      recipientType: "parent",
+      recipientName: grp.parentName,
+      phoneRaw: grp.phoneRaw,
+      phoneNormalized: grp.phoneNormalized,
+      phoneValid: grp.phoneValid,
+      phoneReason: grp.phoneReason,
+      branche: joinedBranches,
+      scoutsCount: grp.scouts.length,
+      scoutsNames: joinedJeunesNames,
+      contextVars: {
+        nom_parent: grp.parentName,
+        nom_jeune: joinedJeunesNames,
+        branche: joinedBranches,
+        montant_du: mode === "debtors" ? formatCurrencyAmount(grp.totalDue) : "",
+        date_limite: effectiveDate,
+        nom_activite: actTitle,
+        lieu: actLieu,
+        heure: actHeure
+      }
+    });
+  });
+
+  targetChefs.forEach((ch) => {
+    const phoneInfo = inspectPhoneNumber(ch.tel);
+    if (!phoneInfo.valid) {
+      invalidContacts.push({
+        recipientType: "chef",
+        name: ch.nom,
+        scoutName: "",
+        branche: ch.branche || "Groupe",
+        rawPhone: ch.tel || "",
+        reason: phoneInfo.reason
+      });
+    }
+
+    const actTitle = activityContext ? (activityContext.titre || activityContext.nom || "") : "";
+    const actLieu = activityContext ? (activityContext.lieu || "") : "";
+    const actHeure = activityContext ? (activityContext.heure_debut || "") : "";
+    const effectiveDate =
+      dueDate ||
+      (activityContext ? (activityContext.date_debut || activityContext.date || "") : "");
+
+    entries.push({
+      id: `rcp_chef_${ch.id}`,
+      recipientType: "chef",
+      recipientName: ch.nom,
+      phoneRaw: ch.tel || "",
+      phoneNormalized: phoneInfo.normalized,
+      phoneValid: phoneInfo.valid,
+      phoneReason: phoneInfo.reason,
+      branche: ch.branche || "Groupe",
+      scoutsCount: 0,
+      scoutsNames: "",
+      contextVars: {
+        nom_parent: ch.nom,
+        nom_jeune: "",
+        branche: ch.branche || "Groupe",
+        montant_du: "",
+        date_limite: effectiveDate,
+        nom_activite: actTitle,
+        lieu: actLieu,
+        heure: actHeure
+      }
+    });
+  });
+
+  return {
+    entries,
+    validEntries: entries.filter((e) => e.phoneValid),
+    invalidContacts,
+    totalRawTargets: targetScouts.length + targetChefs.length
+  };
+}
+
+function openTemplateManagerModal(templateId = null) {
+  const tpl = templateId
+    ? (db.messageTemplates || []).find((t) => t.id === templateId)
+    : null;
+
+  const listHtml = (db.messageTemplates || [])
+    .map(
+      (m) => `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:6px; background:#f8fafc;">
+        <div>
+          <strong>${escapeHtml(m.titre)}</strong> <span class="badge badge-blue">${escapeHtml(m.type || "modèle")}</span>
+          <div style="font-size:0.78rem; color:#475569; margin-top:2px;">${escapeHtml(m.contenu)}</div>
+        </div>
+        <div class="actions-row">
+          <button type="button" class="btn btn-sm btn-secondary" onclick="openTemplateManagerModal('${m.id}')">Modifier</button>
+          <button type="button" class="btn btn-sm btn-danger" onclick="deleteMessageTemplate('${m.id}')">Suppr.</button>
+        </div>
+      </div>
+    `
+    )
+    .join("");
+
+  openModal(
+    tpl ? "Modifier un modèle de message" : "Bibliothèque de modèles de messages",
+    `
+    <form onsubmit="saveMessageTemplate(event, '${tpl ? tpl.id : ""}')">
+      <div class="form-row">
+        <div class="form-group">
+          <label>Titre du modèle *</label>
+          <input type="text" id="tpl_titre" value="${escapeHtml(tpl ? tpl.titre : "")}" required>
+        </div>
+        <div class="form-group">
+          <label>Type / Catégorie</label>
+          <input type="text" id="tpl_type" value="${escapeHtml(tpl ? tpl.type : "general")}" placeholder="ex: convocation, rappel_cotisation...">
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Contenu du modèle *</label>
+        <textarea id="tpl_contenu" rows="4" required>${escapeHtml(tpl ? tpl.contenu : "")}</textarea>
+        <small style="color:#475569;">Variables supportées : {{nom_parent}}, {{nom_jeune}}, {{branche}}, {{montant_du}}, {{date_limite}}, {{nom_activite}}, {{lieu}}, {{heure}}</small>
+      </div>
+      <div class="actions-row" style="margin-bottom:14px;">
+        <button type="submit" class="btn btn-success">${tpl ? "Enregistrer les modifications" : "Ajouter le modèle"}</button>
+        ${tpl ? `<button type="button" class="btn btn-secondary" onclick="openTemplateManagerModal(null)">Nouveau modèle</button>` : ""}
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Fermer</button>
+      </div>
+    </form>
+    <div style="border-top:1px solid #e2e8f0; padding-top:10px; max-height:240px; overflow-y:auto;">
+      <strong>Modèles enregistrés (${(db.messageTemplates || []).length})</strong>
+      <div style="margin-top:8px;">${listHtml}</div>
+    </div>
+  `
+  );
+}
+
+async function saveMessageTemplate(e, id) {
+  e.preventDefault();
+  const titre = document.getElementById("tpl_titre").value.trim();
+  const type = document.getElementById("tpl_type").value.trim() || "general";
+  const contenu = document.getElementById("tpl_contenu").value.trim();
+  if (!titre || !contenu) return;
+
+  if (id) {
+    db.messageTemplates = (db.messageTemplates || []).map((t) =>
+      t.id === id ? { ...t, titre, type, contenu } : t
+    );
+  } else {
+    const newId = uid("tpl");
+    db.messageTemplates = [...(db.messageTemplates || []), { id: newId, titre, type, contenu }];
+    commState.selectedTemplateId = newId;
+  }
+
+  openTemplateManagerModal(null);
+  await persistDb(id ? "Modification modèle message" : "Ajout modèle message", titre);
+}
+
+async function deleteMessageTemplate(id) {
+  if (!confirm("Supprimer ce modèle de message ?")) return;
+  db.messageTemplates = (db.messageTemplates || []).filter((t) => t.id !== id);
+  if (commState.selectedTemplateId === id && db.messageTemplates.length) {
+    commState.selectedTemplateId = db.messageTemplates[0].id;
+  }
+  openTemplateManagerModal(null);
+  await persistDb("Suppression modèle message", id);
+}
+
+function createCampaignFromSpec({
+  motif,
+  communicationType = "general",
+  templateText,
+  recipientSpec,
+  activityId = "",
+  scheduledFor = ""
+}) {
+  const built = buildRecipientEntries(recipientSpec);
+  const author = currentUser
+    ? `${String(currentUser.role || "").toUpperCase()}${currentUser.branche ? " (" + currentUser.branche + ")" : ""}`
+    : "Responsable Obion";
+
+  const items = built.entries.map((entry, idx) => {
+    const personalizedMessage = renderDynamicMessage(templateText, entry.contextVars);
+    const waLink =
+      entry.phoneValid && entry.phoneNormalized
+        ? `https://wa.me/${entry.phoneNormalized}?text=${encodeURIComponent(personalizedMessage)}`
+        : "";
+
+    return {
+      id: uid("msg"),
+      index: idx + 1,
+      recipientId: entry.id,
+      recipientType: entry.recipientType,
+      recipientName: entry.recipientName,
+      branche: entry.branche,
+      scoutsNames: entry.scoutsNames,
+      phoneRaw: entry.phoneRaw,
+      phoneNormalized: entry.phoneNormalized,
+      phoneValid: entry.phoneValid,
+      phoneReason: entry.phoneReason,
+      message: personalizedMessage,
+      waLink,
+      status: entry.phoneValid ? "pret" : "a_preparer",
+      updatedAt: new Date().toLocaleString("fr-FR")
+    };
+  });
+
+  const campaign = {
+    id: uid("camp_comm"),
+    createdAt: new Date().toLocaleString("fr-FR"),
+    createdAtIso: new Date().toISOString(),
+    scheduledFor: scheduledFor || "",
+    author,
+    motif: motif || "Communication Groupe Obion",
+    communicationType,
+    activityId: activityId || "",
+    invalidCount: built.invalidContacts.length,
+    invalidContacts: built.invalidContacts,
+    items
+  };
+
+  db.communicationCampaigns = [campaign, ...(db.communicationCampaigns || [])];
+  commState.activeCampaignId = campaign.id;
+  commState.activeQueueIndex = 0;
+  return campaign;
+}
+
+function prepareConvocationsForSavedActivity(activityObj) {
+  const resolved = resolveParticipantsForActivity(activityObj);
+  const title = activityObj.titre || activityObj.nom || "Activité";
+  const dateStr = activityObj.date_debut || activityObj.date || "";
+
+  if (resolved.scouts.length > 0) {
+    const parentSpec = buildRecipientEntries({
+      mode: "selected_scouts",
+      scoutIds: resolved.scouts.map((s) => s.id),
+      dueDate: dateStr,
+      activityContext: activityObj
+    });
+
+    if (parentSpec.entries.length > 0) {
+      const tplParent =
+        activityObj.categorie === "camp"
+          ? (db.messageTemplates || DEFAULT_MESSAGE_TEMPLATES).find((t) => t.id === "tpl_camp")
+          : activityObj.categorie === "sortie"
+            ? (db.messageTemplates || DEFAULT_MESSAGE_TEMPLATES).find((t) => t.id === "tpl_sortie")
+            : (db.messageTemplates || DEFAULT_MESSAGE_TEMPLATES).find((t) => t.id === "tpl_convoc_act");
+
+      createCampaignFromSpec({
+        motif: `Convocation (Parents) — ${title}`,
+        communicationType: "convocation",
+        templateText: tplParent ? tplParent.contenu : DEFAULT_MESSAGE_TEMPLATES[2].contenu,
+        recipientSpec: {
+          mode: "selected_scouts",
+          scoutIds: resolved.scouts.map((s) => s.id),
+          dueDate: dateStr,
+          activityContext: activityObj
+        },
+        activityId: activityObj.id
+      });
+    }
+  }
+
+  if (resolved.chefs.length > 0) {
+    const tplChef = (db.messageTemplates || DEFAULT_MESSAGE_TEMPLATES).find((t) => t.id === "tpl_convoc_chef");
+    createCampaignFromSpec({
+      motif: `Convocation (Chefs) — ${title}`,
+      communicationType: "convocation_chefs",
+      templateText: tplChef ? tplChef.contenu : DEFAULT_MESSAGE_TEMPLATES[3].contenu,
+      recipientSpec: {
+        mode: "chefs_only",
+        chefIds: resolved.chefs.map((c) => c.id),
+        dueDate: dateStr,
+        activityContext: activityObj
+      },
+      activityId: activityObj.id
+    });
+  }
+}
+
+async function triggerConvocationsForItem(itemId) {
+  if (isAumonier()) return;
+  const found = findProgrammeItemAnyStore(itemId);
+  if (!found) return;
+  prepareConvocationsForSavedActivity(found.raw);
+  await persistDb("Préparation convocations activité", found.raw.titre || found.raw.nom || itemId);
+  switchTab("annonces");
+}
+
+function syncCommInputsFromDom() {
+  const modeEl = document.getElementById("commRecipientMode");
+  if (modeEl) commState.recipientMode = modeEl.value;
+
+  const tplEl = document.getElementById("commTemplateSelect");
+  if (tplEl) commState.selectedTemplateId = tplEl.value;
+
+  const msgEl = document.getElementById("commMessageEditor");
+  if (msgEl) commState.customMessage = msgEl.value;
+
+  const debtEl = document.getElementById("commDebtType");
+  if (debtEl) commState.debtType = debtEl.value;
+
+  const dueEl = document.getElementById("commDueDate");
+  if (dueEl) commState.dueDate = dueEl.value;
+
+  const schedEl = document.getElementById("commScheduleDate");
+  if (schedEl) commState.scheduleDate = schedEl.value;
+
+  const actEl = document.getElementById("commActivitySelect");
+  if (actEl) commState.selectedActivityId = actEl.value;
+
+  const singleParentEl = document.getElementById("commSingleParentSelect");
+  if (singleParentEl) commState.selectedSingleParentKey = singleParentEl.value;
+
+  const brChecks = Array.from(document.querySelectorAll(".comm-branch-chk:checked"));
+  if (brChecks.length || document.querySelector(".comm-branch-chk")) {
+    commState.selectedBranches = brChecks.map((cb) => cb.value);
+  }
+
+  const scChecks = Array.from(document.querySelectorAll(".comm-scout-chk:checked"));
+  if (scChecks.length || document.querySelector(".comm-scout-chk")) {
+    commState.selectedScoutIds = scChecks.map((cb) => cb.value);
+  }
+
+  const chChecks = Array.from(document.querySelectorAll(".comm-chef-chk:checked"));
+  if (chChecks.length || document.querySelector(".comm-chef-chk")) {
+    commState.selectedChefIds = chChecks.map((cb) => cb.value);
+  }
+}
+
+async function prepareCommunicationCampaign() {
+  syncCommInputsFromDom();
+  const tpl = (db.messageTemplates || []).find((t) => t.id === commState.selectedTemplateId);
+  const rawTemplate =
+    (commState.customMessage && commState.customMessage.trim()) ||
+    (tpl ? tpl.contenu : "");
+
+  if (!rawTemplate.trim()) {
+    alert("Veuillez saisir ou sélectionner un modèle de message.");
+    return;
+  }
+
+  const motifInput = document.getElementById("commMotifInput")?.value.trim();
+  const motif = motifInput || (tpl ? tpl.titre : "Communication");
+  const isReminder = commState.recipientMode === "debtors";
+
+  const campaign = createCampaignFromSpec({
+    motif,
+    communicationType: isReminder ? `rappel_${commState.debtType}` : (tpl ? tpl.type : "general"),
+    templateText: rawTemplate,
+    recipientSpec: {
+      mode: commState.recipientMode,
+      branches: commState.selectedBranches,
+      scoutIds: commState.selectedScoutIds,
+      chefIds: commState.selectedChefIds,
+      activityId: commState.selectedActivityId,
+      singleParentKey: commState.selectedSingleParentKey,
+      debtType: commState.debtType,
+      dueDate: commState.dueDate
+    },
+    activityId: commState.recipientMode === "activity_linked" ? commState.selectedActivityId : "",
+    scheduledFor: commState.scheduleDate
+  });
+
+  if (commState.scheduleDate) {
+    db.reminderSchedules = [
+      {
+        id: uid("sched"),
+        campaignId: campaign.id,
+        createdAt: new Date().toLocaleString("fr-FR"),
+        dueDate: commState.dueDate || "",
+        scheduledFor: commState.scheduleDate,
+        debtType: commState.debtType,
+        motif,
+        recipientsCount: campaign.items.length
+      },
+      ...(db.reminderSchedules || [])
+    ];
+  }
+
+  await persistDb(
+    isReminder ? "Préparation rappels cotisation" : "Préparation campagne WhatsApp",
+    `${motif} (${campaign.items.length} destinataire(s))`
+  );
+}
+
+async function openSingleWhatsAppMessage(campaignId, itemId) {
+  const camp = (db.communicationCampaigns || []).find((c) => c.id === campaignId);
+  if (!camp) return;
+  const item = camp.items.find((m) => m.id === itemId);
+  if (!item) return;
+
+  if (!item.phoneValid || !item.waLink) {
+    alert(`Numéro indisponible pour ${item.recipientName} (${item.phoneReason || "manquant"}).`);
+    return;
+  }
+
+  item.status = "ouvert_wa";
+  item.updatedAt = new Date().toLocaleString("fr-FR");
+  commState.activeCampaignId = camp.id;
+  commState.activeQueueIndex = camp.items.findIndex((m) => m.id === itemId);
+
+  window.open(item.waLink, "_blank", "noopener,noreferrer");
+  await persistDb("Ouverture lien WhatsApp", `${camp.motif} → ${item.recipientName}`);
+}
+
+async function setCampaignItemStatus(campaignId, itemId, nextStatus) {
+  const camp = (db.communicationCampaigns || []).find((c) => c.id === campaignId);
+  if (!camp) return;
+  const item = camp.items.find((m) => m.id === itemId);
+  if (!item) return;
+
+  item.status = nextStatus;
+  item.updatedAt = new Date().toLocaleString("fr-FR");
+  await persistDb("Mise à jour état message WhatsApp", `${item.recipientName} → ${nextStatus}`);
+}
+
+function stepActiveCampaignQueue(delta) {
+  const camp = getActiveCampaign();
+  if (!camp || !camp.items.length) return;
+  const nextIdx = Math.max(0, Math.min(camp.items.length - 1, commState.activeQueueIndex + delta));
+  commState.activeQueueIndex = nextIdx;
+  renderCommunicationHub();
+}
+
+function resumeUnfinishedCampaign(campaignId) {
+  const camp = (db.communicationCampaigns || []).find((c) => c.id === campaignId);
+  if (!camp) return;
+  commState.activeCampaignId = camp.id;
+  const firstPendingIdx = camp.items.findIndex(
+    (m) => m.status !== "confirme_manuel" && m.status !== "annule"
+  );
+  commState.activeQueueIndex = firstPendingIdx >= 0 ? firstPendingIdx : 0;
+  renderCommunicationHub();
+}
+
+function getActiveCampaign() {
+  const list = db.communicationCampaigns || [];
+  if (!list.length) return null;
+  if (commState.activeCampaignId) {
+    const found = list.find((c) => c.id === commState.activeCampaignId);
+    if (found) return found;
+  }
+  return list[0];
+}
+
+function getUniqueParentsList() {
+  const map = new Map();
+  getScopedScouts().forEach((s) => {
+    const parentName = String(s.parent_nom || "").trim() || `Parent de ${s.prenom} ${s.nom}`;
+    const telRaw = String(s.parent_tel || "").trim();
+    const key = `${telRaw}__${parentName}`;
+    if (!map.has(key)) {
+      map.set(key, {
+        key,
+        label: `${parentName} (${telRaw || "sans tél"}) — ${s.prenom} ${s.nom}`
+      });
+    }
+  });
+  return Array.from(map.values());
+}
+
+function renderCommunicationHub() {
+  if (isAumonier()) return;
+  const annoncesTab = document.getElementById("tab-annonces");
+  if (!annoncesTab) return;
+
+  let hub = document.getElementById("scoutManagerCommHub");
+  if (!hub) {
+    hub = document.createElement("div");
+    hub.id = "scoutManagerCommHub";
+    hub.style.marginTop = "14px";
+    annoncesTab.appendChild(hub);
+  }
+
+  const branches = getAllBranchesForSelection();
+  const templates = db.messageTemplates || DEFAULT_MESSAGE_TEMPLATES;
+  const activeTpl = templates.find((t) => t.id === commState.selectedTemplateId) || templates[0];
+  if (!commState.customMessage && activeTpl) {
+    commState.customMessage = activeTpl.contenu;
+  }
+
+  const allActivities = getProgrammeAnnuelItems("all", "all");
+  const uniqueParents = getUniqueParentsList();
+  if (!commState.selectedSingleParentKey && uniqueParents.length) {
+    commState.selectedSingleParentKey = uniqueParents[0].key;
+  }
+  if (!commState.selectedActivityId && allActivities.length) {
+    commState.selectedActivityId = allActivities[0].id;
+  }
+
+  const previewSpec = buildRecipientEntries({
+    mode: commState.recipientMode,
+    branches: commState.selectedBranches,
+    scoutIds: commState.selectedScoutIds,
+    chefIds: commState.selectedChefIds,
+    activityId: commState.selectedActivityId,
+    singleParentKey: commState.selectedSingleParentKey,
+    debtType: commState.debtType,
+    dueDate: commState.dueDate
+  });
+
+  const sampleRendered = previewSpec.validEntries.length
+    ? renderDynamicMessage(commState.customMessage, previewSpec.validEntries[0].contextVars)
+    : renderDynamicMessage(commState.customMessage, {
+        nom_parent: "Parent",
+        nom_jeune: "Jeune",
+        branche: "Groupe",
+        date_limite: commState.dueDate || ""
+      });
+
+  const activeCamp = getActiveCampaign();
+  const queueItems = activeCamp ? activeCamp.items : [];
+  const safeIdx = queueItems.length
+    ? Math.max(0, Math.min(queueItems.length - 1, commState.activeQueueIndex))
+    : 0;
+  const currentQueueItem = queueItems[safeIdx] || null;
+
+  const filteredCampaigns = (db.communicationCampaigns || []).filter((c) => {
+    if (commState.historyFilterDate && !String(c.createdAtIso || c.createdAt || "").includes(commState.historyFilterDate)) {
+      return false;
+    }
+    if (commState.historyFilterType !== "all" && c.communicationType !== commState.historyFilterType) {
+      return false;
+    }
+    if (commState.historyFilterBranch !== "all") {
+      const hasBr = (c.items || []).some((m) =>
+        String(m.branche || "").toLowerCase().includes(commState.historyFilterBranch.toLowerCase())
+      );
+      if (!hasBr) return false;
+    }
+    if (commState.historyFilterRecipient && commState.historyFilterRecipient.trim()) {
+      const q = commState.historyFilterRecipient.trim().toLowerCase();
+      const matchRec = (c.items || []).some(
+        (m) =>
+          String(m.recipientName || "").toLowerCase().includes(q) ||
+          String(m.scoutsNames || "").toLowerCase().includes(q) ||
+          String(c.motif || "").toLowerCase().includes(q)
+      );
+      if (!matchRec) return false;
+    }
+    return true;
+  });
+
+  hub.innerHTML = `
+    <div class="card" style="border:1px solid #cbd5e1; border-radius:10px; padding:16px; background:#ffffff;">
+      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;">
+        <div>
+          <h3 style="margin:0; color:#1b4332;">📣 Centre de Communication & Rappels WhatsApp</h3>
+          <small style="color:#475569;">Préparation centralisée, modèles dynamiques, rappels de cotisations et suivi manuel honnête (aucune fausse confirmation automatique d'envoi/lecture).</small>
+        </div>
+        <button type="button" class="btn btn-sm btn-secondary" onclick="openTemplateManagerModal()">📚 Gérer les modèles (${templates.length})</button>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label>1. Cible des destinataires</label>
+          <select id="commRecipientMode" onchange="commState.recipientMode = this.value; renderCommunicationHub();">
+            <option value="all_parents" ${commState.recipientMode === "all_parents" ? "selected" : ""}>Tous les parents</option>
+            <option value="one_branch" ${commState.recipientMode === "one_branch" ? "selected" : ""}>Parents d'une branche précise</option>
+            <option value="multi_branch" ${commState.recipientMode === "multi_branch" ? "selected" : ""}>Parents de plusieurs branches</option>
+            <option value="selected_scouts" ${commState.recipientMode === "selected_scouts" ? "selected" : ""}>Parents de jeunes sélectionnés</option>
+            <option value="single_parent" ${commState.recipientMode === "single_parent" ? "selected" : ""}>Un parent précis</option>
+            <option value="debtors" ${commState.recipientMode === "debtors" ? "selected" : ""}>Parents de jeunes avec cotisation impayée / partielle</option>
+            <option value="chefs_only" ${commState.recipientMode === "chefs_only" ? "selected" : ""}>Chefs uniquement</option>
+            <option value="activity_linked" ${commState.recipientMode === "activity_linked" ? "selected" : ""}>Destinataires liés à une activité / camp</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label>2. Modèle de message</label>
+          <select id="commTemplateSelect" onchange="commState.selectedTemplateId = this.value; const t = (db.messageTemplates||[]).find(x=>x.id===this.value); if(t){ commState.customMessage = t.contenu; } renderCommunicationHub();">
+            ${templates.map((t) => `<option value="${escapeHtml(t.id)}" ${t.id === activeTpl.id ? "selected" : ""}>${escapeHtml(t.titre)}</option>`).join("")}
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label>Motif / Objet</label>
+          <input type="text" id="commMotifInput" value="${escapeHtml(activeTpl ? activeTpl.titre : "Communication")}">
+        </div>
+      </div>
+
+      ${
+        commState.recipientMode === "one_branch"
+          ? `<div class="form-group">
+              <label>Branche ciblée</label>
+              <select onchange="commState.selectedBranches = this.value ? [this.value] : []; renderCommunicationHub();">
+                ${branches.map((b) => `<option value="${escapeHtml(b)}" ${commState.selectedBranches[0] === b ? "selected" : ""}>${escapeHtml(b)}</option>`).join("")}
+              </select>
+            </div>`
+          : ""
+      }
+
+      ${
+        commState.recipientMode === "multi_branch"
+          ? `<div class="form-group">
+              <label>Branches sélectionnées</label>
+              <div style="display:flex; flex-wrap:wrap; gap:10px; padding:8px; background:#f8fafc; border-radius:6px;">
+                ${branches.map((b) => {
+                  const checked = commState.selectedBranches.includes(b);
+                  return `<label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
+                    <input type="checkbox" class="comm-branch-chk" value="${escapeHtml(b)}" ${checked ? "checked" : ""} onchange="syncCommInputsFromDom(); renderCommunicationHub();">
+                    ${escapeHtml(b)}
+                  </label>`;
+                }).join("")}
+              </div>
+            </div>`
+          : ""
+      }
+
+      ${
+        commState.recipientMode === "selected_scouts"
+          ? `<div class="form-group">
+              <label>Sélectionner les jeunes concernés</label>
+              <div style="max-height:150px; overflow-y:auto; display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:6px; padding:8px; border:1px solid #e2e8f0; border-radius:6px;">
+                ${getScopedScouts().map((s) => {
+                  const checked = commState.selectedScoutIds.includes(s.id);
+                  return `<label style="display:flex; align-items:center; gap:6px; font-size:0.84rem; cursor:pointer;">
+                    <input type="checkbox" class="comm-scout-chk" value="${escapeHtml(s.id)}" ${checked ? "checked" : ""} onchange="syncCommInputsFromDom(); renderCommunicationHub();">
+                    <span>${escapeHtml(s.nom)} ${escapeHtml(s.prenom)} <small>(${escapeHtml(s.branche)})</small></span>
+                  </label>`;
+                }).join("")}
+              </div>
+            </div>`
+          : ""
+      }
+
+      ${
+        commState.recipientMode === "chefs_only"
+          ? `<div class="form-group">
+              <label>Chefs à convoquer (laisser vide = tous les chefs)</label>
+              <div style="max-height:130px; overflow-y:auto; display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:6px; padding:8px; border:1px solid #e2e8f0; border-radius:6px;">
+                ${getScopedChefs().map((c) => {
+                  const checked = commState.selectedChefIds.includes(c.id);
+                  return `<label style="display:flex; align-items:center; gap:6px; font-size:0.84rem; cursor:pointer;">
+                    <input type="checkbox" class="comm-chef-chk" value="${escapeHtml(c.id)}" ${checked ? "checked" : ""} onchange="syncCommInputsFromDom(); renderCommunicationHub();">
+                    <span>${escapeHtml(c.nom)} <small>(${escapeHtml(c.branche || "Groupe")})</small></span>
+                  </label>`;
+                }).join("")}
+              </div>
+            </div>`
+          : ""
+      }
+
+      ${
+        commState.recipientMode === "single_parent"
+          ? `<div class="form-group">
+              <label>Parent précis</label>
+              <select id="commSingleParentSelect" onchange="commState.selectedSingleParentKey = this.value; renderCommunicationHub();">
+                ${uniqueParents.map((p) => `<option value="${escapeHtml(p.key)}" ${commState.selectedSingleParentKey === p.key ? "selected" : ""}>${escapeHtml(p.label)}</option>`).join("")}
+              </select>
+            </div>`
+          : ""
+      }
+
+      ${
+        commState.recipientMode === "activity_linked"
+          ? `<div class="form-group">
+              <label>Activité ou camp lié</label>
+              <select id="commActivitySelect" onchange="commState.selectedActivityId = this.value; renderCommunicationHub();">
+                ${allActivities.map((a) => `<option value="${escapeHtml(a.id)}" ${commState.selectedActivityId === a.id ? "selected" : ""}>${escapeHtml(a.titre || a.nom || "")} (${escapeHtml(a.date_debut || a.date || "")})</option>`).join("")}
+              </select>
+            </div>`
+          : ""
+      }
+
+      ${
+        commState.recipientMode === "debtors"
+          ? `<div class="form-row" style="background:#fffbeb; border:1px solid #fcd34d; padding:10px; border-radius:8px; margin-bottom:10px;">
+              <div class="form-group">
+                <label>Type de cotisation impayée / partielle</label>
+                <select id="commDebtType" onchange="commState.debtType = this.value; renderCommunicationHub();">
+                  <option value="all" ${commState.debtType === "all" ? "selected" : ""}>Toutes cotisations (Nationale + Mensuelle + Activités)</option>
+                  <option value="nationale" ${commState.debtType === "nationale" ? "selected" : ""}>Cotisation nationale uniquement</option>
+                  <option value="mensuelle" ${commState.debtType === "mensuelle" ? "selected" : ""}>Cotisation mensuelle uniquement</option>
+                  <option value="activite" ${commState.debtType === "activite" ? "selected" : ""}>Participations activités / camps</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>Date limite / échéance ({{date_limite}})</label>
+                <input type="date" id="commDueDate" value="${escapeHtml(commState.dueDate)}" onchange="commState.dueDate = this.value; renderCommunicationHub();">
+              </div>
+              <div class="form-group">
+                <label>Programmer une préparation / rappel (optionnel)</label>
+                <input type="datetime-local" id="commScheduleDate" value="${escapeHtml(commState.scheduleDate)}" onchange="commState.scheduleDate = this.value;">
+              </div>
+            </div>`
+          : `<div class="form-row">
+              <div class="form-group">
+                <label>Date / Échéance ({{date_limite}})</label>
+                <input type="date" id="commDueDate" value="${escapeHtml(commState.dueDate)}" onchange="commState.dueDate = this.value; renderCommunicationHub();">
+              </div>
+              <div class="form-group">
+                <label>Planification / Échéance mémo (optionnel)</label>
+                <input type="datetime-local" id="commScheduleDate" value="${escapeHtml(commState.scheduleDate)}" onchange="commState.scheduleDate = this.value;">
+              </div>
+            </div>`
+      }
+
+      <div class="form-group">
+        <label>Message (champs dynamiques : {{nom_parent}}, {{nom_jeune}}, {{branche}}, {{montant_du}}, {{date_limite}}, {{nom_activite}}, {{lieu}}, {{heure}})</label>
+        <textarea id="commMessageEditor" rows="3" oninput="commState.customMessage = this.value; renderCommunicationHub();">${escapeHtml(commState.customMessage)}</textarea>
+      </div>
+
+      <div style="padding:10px; background:#f1f5f9; border-radius:8px; margin-bottom:12px; font-size:0.86rem;">
+        <div>
+          <strong>Destinataires uniques prêts :</strong> <span class="badge badge-green">${previewSpec.validEntries.length}</span>
+          (Cibles brutes : <strong>${previewSpec.totalRawTargets}</strong> · Parents dédoublonnés par foyer/téléphone avec jeunes regroupés)
+        </div>
+        ${
+          previewSpec.invalidContacts.length
+            ? `<div style="margin-top:6px; color:#991b1b; background:#fef2f2; border:1px solid #fecaca; padding:6px 8px; border-radius:6px;">
+                ⚠️ <strong>${previewSpec.invalidContacts.length} contact(s) sans numéro ou invalide(s) :</strong>
+                ${previewSpec.invalidContacts.map((ic) => `${escapeHtml(ic.name)} (${escapeHtml(ic.reason)})`).join(" · ")}
+              </div>`
+            : `<div style="margin-top:4px; color:#166534;">✅ Tous les destinataires ciblés ont un numéro exploitable.</div>`
+        }
+        <div style="margin-top:8px; padding:8px; background:#ffffff; border:1px dashed #94a3b8; border-radius:6px;">
+          <small style="color:#475569; font-weight:700;">Aperçu du 1er message personnalisé :</small>
+          <div style="margin-top:3px; color:#0f172a;">${escapeHtml(sampleRendered)}</div>
+        </div>
+      </div>
+
+      <div class="actions-row" style="margin-bottom:18px;">
+        <button type="button" class="btn btn-success" onclick="prepareCommunicationCampaign()">
+          🚀 Préparer la campagne WhatsApp (${previewSpec.validEntries.length} destinataire(s))
+        </button>
+      </div>
+
+      ${activeCamp ? renderActiveCampaignQueueHtml(activeCamp, currentQueueItem, safeIdx) : ""}
+      ${renderCommunicationHistoryHtml(filteredCampaigns)}
+    </div>
+  `;
+}
+
+function renderActiveCampaignQueueHtml(camp, currentItem, idx) {
+  const counts = {
+    pret: camp.items.filter((i) => i.status === "pret").length,
+    ouvert_wa: camp.items.filter((i) => i.status === "ouvert_wa").length,
+    confirme_manuel: camp.items.filter((i) => i.status === "confirme_manuel").length,
+    annule: camp.items.filter((i) => i.status === "annule").length
+  };
+
+  const statusBadge = (st) => {
+    const meta = WHATSAPP_ITEM_STATES.find((s) => s.id === st) || WHATSAPP_ITEM_STATES[0];
+    return `<span class="badge ${meta.badge}">${escapeHtml(meta.label)}</span>`;
+  };
+
+  return `
+    <div style="border:1px solid #86efac; background:#f0fdf4; border-radius:10px; padding:12px; margin-bottom:16px;">
+      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+        <div>
+          <strong>📱 Campagne active : ${escapeHtml(camp.motif)}</strong>
+          <div style="font-size:0.78rem; color:#334155;">
+            Préparée le ${escapeHtml(camp.createdAt)} par ${escapeHtml(camp.author)} ·
+            Prêts : <strong>${counts.pret}</strong> · Ouverts WA : <strong>${counts.ouvert_wa}</strong> ·
+            Confirmés manuellement : <strong>${counts.confirme_manuel}</strong> · Annulés : <strong>${counts.annule}</strong>
+          </div>
+        </div>
+        <div class="actions-row">
+          <button type="button" class="btn btn-sm btn-secondary" onclick="stepActiveCampaignQueue(-1)" ${idx <= 0 ? "disabled" : ""}>◀ Précédent</button>
+          <span class="badge badge-blue">${idx + 1} / ${camp.items.length}</span>
+          <button type="button" class="btn btn-sm btn-secondary" onclick="stepActiveCampaignQueue(1)" ${idx >= camp.items.length - 1 ? "disabled" : ""}>Suivant ▶</button>
+        </div>
+      </div>
+
+      ${
+        currentItem
+          ? `<div style="background:#ffffff; border:1px solid #cbd5e1; border-radius:8px; padding:10px; margin-bottom:10px;">
+              <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px;">
+                <div>
+                  <strong>${escapeHtml(currentItem.recipientName)}</strong>
+                  ${currentItem.scoutsNames ? `<small style="color:#475569;">(Jeunes : ${escapeHtml(currentItem.scoutsNames)} · ${escapeHtml(currentItem.branche)})</small>` : `<small style="color:#475569;">(${escapeHtml(currentItem.branche)})</small>`}
+                  · <small>${escapeHtml(currentItem.phoneRaw || "Numéro manquant")}</small>
+                </div>
+                ${statusBadge(currentItem.status)}
+              </div>
+              <div style="margin:8px 0; padding:8px; background:#f8fafc; border-radius:6px; font-size:0.86rem;">
+                ${escapeHtml(currentItem.message)}
+              </div>
+              <div class="actions-row">
+                ${
+                  currentItem.phoneValid && currentItem.waLink
+                    ? `<button type="button" class="btn btn-sm btn-success" onclick="openSingleWhatsAppMessage('${camp.id}', '${currentItem.id}')">💬 Ouvrir dans WhatsApp</button>`
+                    : `<span class="badge badge-red">Numéro invalide/absent</span>`
+                }
+                <button type="button" class="btn btn-sm btn-accent" onclick="setCampaignItemStatus('${camp.id}', '${currentItem.id}', 'confirme_manuel')">✓ Confirmer envoi manuellement</button>
+                <button type="button" class="btn btn-sm btn-secondary" onclick="setCampaignItemStatus('${camp.id}', '${currentItem.id}', 'pret')">Marquer non envoyé (Prêt)</button>
+                <button type="button" class="btn btn-sm btn-danger" onclick="setCampaignItemStatus('${camp.id}', '${currentItem.id}', 'annule')">Annuler</button>
+              </div>
+            </div>`
+          : ""
+      }
+
+      <div style="max-height:220px; overflow-y:auto;">
+        <table class="obion-responsive-table" style="width:100%; border-collapse:collapse; font-size:0.82rem; background:#fff;">
+          <thead>
+            <tr>
+              <th>Destinataire</th>
+              <th>Jeunes / Branche</th>
+              <th>État</th>
+              <th>Actions rapides</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${camp.items.map((m, mIdx) => `
+              <tr>
+                <td data-label="Destinataire"><strong>${escapeHtml(m.recipientName)}</strong><br><small>${escapeHtml(m.phoneRaw || "-")}</small></td>
+                <td data-label="Jeunes / Branche">${escapeHtml(m.scoutsNames || m.branche || "-")}</td>
+                <td data-label="État">${statusBadge(m.status)}</td>
+                <td data-label="Actions">
+                  <div class="actions-row">
+                    <button type="button" class="btn btn-sm btn-secondary" onclick="commState.activeCampaignId='${camp.id}'; commState.activeQueueIndex=${mIdx}; renderCommunicationHub();">Voir</button>
+                    ${m.phoneValid && m.waLink ? `<button type="button" class="btn btn-sm btn-success" onclick="openSingleWhatsAppMessage('${camp.id}', '${m.id}')">WA</button>` : ""}
+                    <button type="button" class="btn btn-sm btn-accent" onclick="setCampaignItemStatus('${camp.id}', '${m.id}', 'confirme_manuel')">Confirmé</button>
+                  </div>
+                </td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function renderCommunicationHistoryHtml(campaigns) {
+  const branches = getAllBranchesForSelection();
+  return `
+    <div style="border-top:1px solid #e2e8f0; padding-top:14px;">
+      <h4 style="margin:0 0 10px;">🗂️ Historique et suivi des communications (${campaigns.length})</h4>
+      <div class="obion-toolbar">
+        <input type="date" value="${escapeHtml(commState.historyFilterDate)}" onchange="commState.historyFilterDate = this.value; renderCommunicationHub();" title="Filtrer par date">
+        <select onchange="commState.historyFilterBranch = this.value; renderCommunicationHub();" style="width:auto;">
+          <option value="all">Toutes branches</option>
+          ${branches.map((b) => `<option value="${escapeHtml(b)}" ${commState.historyFilterBranch === b ? "selected" : ""}>${escapeHtml(b)}</option>`).join("")}
+        </select>
+        <select onchange="commState.historyFilterType = this.value; renderCommunicationHub();" style="width:auto;">
+          <option value="all">Tous types</option>
+          <option value="rappel_all">Rappels (toutes cotisations)</option>
+          <option value="rappel_nationale">Rappel cotisation nationale</option>
+          <option value="rappel_mensuelle">Rappel cotisation mensuelle</option>
+          <option value="convocation">Convocation activité</option>
+          <option value="convocation_chefs">Convocation chefs</option>
+          <option value="general">Information générale</option>
+        </select>
+        <input type="text" placeholder="Filtrer par destinataire / motif..." value="${escapeHtml(commState.historyFilterRecipient)}" oninput="commState.historyFilterRecipient = this.value; renderCommunicationHub();" style="width:190px;">
+      </div>
+
+      ${
+        campaigns.length
+          ? campaigns.slice(0, 20).map((c) => {
+              const confirmed = (c.items || []).filter((i) => i.status === "confirme_manuel").length;
+              const cancelled = (c.items || []).filter((i) => i.status === "annule").length;
+              const hasPending = (c.items || []).some((i) => i.status !== "confirme_manuel" && i.status !== "annule");
+              return `
+                <div style="border:1px solid #e2e8f0; border-radius:8px; padding:10px; margin-bottom:8px; background:#f8fafc;">
+                  <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
+                    <div>
+                      <strong>${escapeHtml(c.motif)}</strong>
+                      <span class="badge badge-blue" style="margin-left:6px;">${escapeHtml(c.communicationType)}</span>
+                      <div style="font-size:0.78rem; color:#475569; margin-top:2px;">
+                        Date : <strong>${escapeHtml(c.createdAt)}</strong> ·
+                        Responsable : <strong>${escapeHtml(c.author)}</strong> ·
+                        Destinataires : <strong>${(c.items || []).length}</strong> ·
+                        Confirmés manuellement : <strong style="color:#166534;">${confirmed}</strong> ·
+                        Annulés : <strong style="color:#991b1b;">${cancelled}</strong>
+                      </div>
+                    </div>
+                    <div class="actions-row">
+                      ${hasPending ? `<button type="button" class="btn btn-sm btn-success" onclick="resumeUnfinishedCampaign('${c.id}')">▶ Reprendre la campagne</button>` : `<button type="button" class="btn btn-sm btn-secondary" onclick="resumeUnfinishedCampaign('${c.id}')">Inspecter</button>`}
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join("")
+          : `<p style="color:var(--muted); font-size:0.86rem;">Aucune communication correspondante dans l'historique.</p>`
+      }
+    </div>
+  `;
+}
+
+/* Compatibilité avec les anciens sélecteurs d'annonces */
+function applyAnnonceTemplate() {
+  const tplEl = document.getElementById("annonceTemplateSelect");
+  const msgEl = document.getElementById("annonceMessageInput");
+  if (!tplEl || !msgEl) return;
+  const tpl = tplEl.value;
+  if (tpl === "convocation") {
+    msgEl.value = "Bonjour chers parents (Groupe OBION), votre enfant est convoqué à la réunion scoute ce samedi. Tenue complète exigée.";
+  } else if (tpl === "cotisation") {
+    msgEl.value = "Bonjour chers parents (Groupe OBION), merci de régulariser la cotisation scoute de votre enfant auprès de la trésorerie.";
+  } else if (tpl === "tenue") {
+    msgEl.value = "Bonjour chers parents (Groupe OBION), nous vous rappelons de compléter la tenue scoute de votre enfant pour les prochaines sorties.";
+  }
+  renderAnnonceRecipients();
 }
 
 function renderAnnonceRecipients() {
   if (isAumonier()) return;
-  const mode = document.getElementById("annonceTargetMode").value;
-  const brWrap = document.getElementById("annonceBrancheWrap");
-  const scWrap = document.getElementById("annonceScoutWrap");
-  const scSelect = document.getElementById("annonceScoutSelect");
+  const targetEl = document.getElementById("annonceTargetSelect");
+  const body = document.getElementById("annonceRecipientsBody");
+  if (!targetEl || !body) return;
 
-  const baseList = getScopedScouts();
-  const prevScout = scSelect.value;
-  scSelect.innerHTML = baseList.map((s) => `<option value="${s.id}">${escapeHtml(s.nom)} ${escapeHtml(s.prenom)} (${escapeHtml(s.branche)})</option>`).join("");
-  if (prevScout && baseList.some((s) => s.id === prevScout)) scSelect.value = prevScout;
+  const target = targetEl.value;
+  const msg = (document.getElementById("annonceMessageInput")?.value || "").trim();
+  const baseScouts = getScopedScouts();
+  let rows = [];
 
-  if (isCU() && currentUser.branche) {
-    brWrap.style.display = "none";
-    document.getElementById("annonceBrancheSelect").value = currentUser.branche;
+  if (target === "chefs") {
+    rows = getScopedChefs().map((c) => ({
+      nom: c.nom,
+      sub: c.fonction || "Chef",
+      contact: c.nom,
+      tel: c.tel
+    }));
   } else {
-    brWrap.style.display = mode === "branche" ? "block" : "none";
-  }
-  scWrap.style.display = mode === "jeune" ? "block" : "none";
-
-  let filtered = baseList;
-  if (mode === "branche") {
-    const selectedBr = isCU() && currentUser.branche ? currentUser.branche : document.getElementById("annonceBrancheSelect").value;
-    filtered = filtered.filter((s) => s.branche === selectedBr);
-  } else if (mode === "jeune") {
-    filtered = filtered.filter((s) => s.id === scSelect.value);
+    const filtered = target === "tous_parents" ? baseScouts : baseScouts.filter((s) => s.branche === target);
+    rows = filtered.map((s) => ({
+      nom: `${s.nom} ${s.prenom}`,
+      sub: s.branche,
+      contact: s.parent_nom || "Parent",
+      tel: s.parent_tel
+    }));
   }
 
-  const msg = encodeURIComponent(document.getElementById("annonceTextArea").value || "");
-  document.getElementById("annonceRecipientsBody").innerHTML = filtered.length ? filtered.map((s) => {
-    const waPhone = normalizeWaPhone(s.parent_tel);
+  body.innerHTML = rows.length ? rows.map((r) => {
+    const waPhone = normalizeWaPhone(r.tel);
+    const waHref = waPhone ? `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}` : "";
     return `
       <tr>
-        <td><strong>${escapeHtml(s.nom)} ${escapeHtml(s.prenom)}</strong></td>
-        <td>${escapeHtml(s.branche)}</td>
-        <td>${escapeHtml(s.parent_nom || "Parent")} — ${escapeHtml(s.parent_tel || "Pas de numéro")}</td>
-        <td>
-          ${waPhone
-            ? `<a href="https://wa.me/${waPhone}?text=${msg}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-success">WhatsApp</a>`
-            : `<span class="badge badge-gray">Numéro absent</span>`}
-        </td>
+        <td><strong>${escapeHtml(r.nom)}</strong></td>
+        <td>${escapeHtml(r.sub)}</td>
+        <td>${escapeHtml(r.contact)} — ${escapeHtml(r.tel || "Absent")}</td>
+        <td>${waHref ? `<a href="${waHref}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-success">WhatsApp</a>` : `<span class="badge badge-gray">Sans numéro</span>`}</td>
       </tr>
     `;
   }).join("") : `<tr><td colspan="4" style="text-align:center; color:var(--muted);">Aucun destinataire.</td></tr>`;
 
-  enhanceCollapsibleTable("annonceRecipientsBody", "Destinataires de l'annonce", `${filtered.length} parent(s)`);
+  enhanceCollapsibleTable("annonceRecipientsBody", "Envoi rapide direct (ancien tableau)", `${rows.length} destinataire(s)`);
 }
 
 function copyAnnonceMessage() {
-  const txt = document.getElementById("annonceTextArea").value || "";
-  if (!txt.trim()) return alert("Le message est vide.");
+  const txt = document.getElementById("annonceMessageInput").value || "";
+  if (!txt.trim()) return;
   navigator.clipboard?.writeText(txt);
   alert("Message copié !");
 }
 
-/* 10. PARAMÈTRES & EXPORTS */
+/* 10. PARAMÈTRES (CG UNIQUEMENT) */
 function renderSettingsInputs() {
   if (!isCG()) return;
-  const st = db.settings;
-  document.getElementById("cfg_cg_nom").value = st.cg_nom || "";
-  document.getElementById("cfg_cg_tel").value = st.cg_tel || "";
-  const paroisseEl = document.getElementById("cfg_paroisse");
-  if (paroisseEl) paroisseEl.value = st.paroisse || "Paroisse St Bernard d'Adiopodoumé";
-  document.getElementById("cfg_wave_url").value = st.wave_url || "";
-  document.getElementById("cfg_cot_j_total").value = st.cot_j_total ?? 2500;
-  document.getElementById("cfg_cot_j_ascci").value = st.cot_j_ascci ?? 2085;
-  document.getElementById("cfg_cot_j_groupe").value = st.cot_j_groupe ?? 415;
-  document.getElementById("cfg_cot_mens_j").value = st.cot_mens_j ?? 1000;
-  const mensChefEl = document.getElementById("cfg_cot_mens_chef");
-  if (mensChefEl) mensChefEl.value = st.cot_mens_chef ?? 2000;
-  document.getElementById("cfg_pin_cg").value = (st.pins && st.pins.cg) || "1111";
-  document.getElementById("cfg_pin_fin").value = (st.pins && st.pins.financier) || "2222";
-  document.getElementById("cfg_pin_cu").value = (st.pins && st.pins.cu) || "3333";
-  document.getElementById("cfg_cachet_actif").value = String(Boolean(st.cachet_actif));
+  const s = db.settings;
+  document.getElementById("set_cg_nom").value = s.cg_nom || "";
+  document.getElementById("set_cg_tel").value = s.cg_tel || "";
+  document.getElementById("set_paroisse").value = s.paroisse || "";
+  document.getElementById("set_wave_url").value = s.wave_url || "";
+  document.getElementById("set_logo_app").value = s.logo_app || "logo-app.jpg";
+  document.getElementById("set_logo_district").value = s.logo_district || "logo-district.jpg";
+  document.getElementById("set_logo_groupe").value = s.logo_groupe || "logo.jpg";
+  document.getElementById("set_cot_j_total").value = Number(s.cot_j_total || 2500);
+  document.getElementById("set_cot_j_ascci").value = Number(s.cot_j_ascci || 2085);
+  document.getElementById("set_cot_j_groupe").value = Number(s.cot_j_groupe || 415);
+  document.getElementById("set_pin_cg").value = (s.pins && s.pins.cg) || "1111";
+  document.getElementById("set_pin_fin").value = (s.pins && s.pins.financier) || "2222";
+  document.getElementById("set_pin_cu").value = (s.pins && s.pins.cu) || "3333";
 
-  const pinCuEl = document.getElementById("cfg_pin_cu");
-  if (pinCuEl && !document.getElementById("cfg_pin_aumonier")) {
-    const aumBox = document.createElement("div");
-    aumBox.className = "form-row";
-    aumBox.style.marginTop = "8px";
-    aumBox.innerHTML = `
-      <div class="form-group">
-        <label>Nom de l'Aumônier</label>
-        <input type="text" id="cfg_aumonier_nom" value="${escapeHtml(st.aumonier_nom || "Aumônier du Groupe Obion")}">
-      </div>
-      <div class="form-group">
-        <label>Code PIN Aumônier</label>
-        <input type="text" id="cfg_pin_aumonier" value="${escapeHtml((st.pins && st.pins.aumonier) || "4444")}">
-      </div>
-    `;
-    const parentRow = pinCuEl.closest(".form-row") || pinCuEl.parentNode;
-    parentRow.parentNode.insertBefore(aumBox, parentRow.nextSibling);
-  } else {
-    const aumNomEl = document.getElementById("cfg_aumonier_nom");
-    const aumPinEl = document.getElementById("cfg_pin_aumonier");
-    if (aumNomEl) aumNomEl.value = st.aumonier_nom || "Aumônier du Groupe Obion";
-    if (aumPinEl) aumPinEl.value = (st.pins && st.pins.aumonier) || "4444";
+  if (!document.getElementById("set_aumonier_nom")) {
+    const pinCuEl = document.getElementById("set_pin_cu");
+    if (pinCuEl && pinCuEl.closest("form")) {
+      const extraRow = document.createElement("div");
+      extraRow.className = "form-row";
+      extraRow.innerHTML = `
+        <div class="form-group"><label>Nom de l'Aumônier</label><input type="text" id="set_aumonier_nom"></div>
+        <div class="form-group"><label>Code PIN Aumônier</label><input type="text" id="set_pin_aumonier"></div>
+        <div class="form-group"><label>Cotisation mensuelle Jeunes (FCFA)</label><input type="number" id="set_cot_mens_j" min="0"></div>
+        <div class="form-group"><label>Cotisation mensuelle Chefs (FCFA)</label><input type="number" id="set_cot_mens_chef" min="0"></div>
+      `;
+      pinCuEl.closest(".form-row").after(extraRow);
+    }
   }
+  const aumNomEl = document.getElementById("set_aumonier_nom");
+  const aumPinEl = document.getElementById("set_pin_aumonier");
+  const cotMensJEl = document.getElementById("set_cot_mens_j");
+  const cotMensChefEl = document.getElementById("set_cot_mens_chef");
+  if (aumNomEl) aumNomEl.value = s.aumonier_nom || "Aumônier du Groupe Obion";
+  if (aumPinEl) aumPinEl.value = (s.pins && s.pins.aumonier) || "4444";
+  if (cotMensJEl) cotMensJEl.value = Number(s.cot_mens_j ?? 1000);
+  if (cotMensChefEl) cotMensChefEl.value = Number(s.cot_mens_chef ?? 2000);
 }
 
 async function saveSettings(e) {
   e.preventDefault();
   if (!isCG()) return;
-  const paroisseVal = document.getElementById("cfg_paroisse")?.value.trim() || db.settings.paroisse || "Paroisse St Bernard d'Adiopodoumé";
-  const mensChefVal = document.getElementById("cfg_cot_mens_chef")?.value;
-  const aumNomVal = document.getElementById("cfg_aumonier_nom")?.value.trim() || db.settings.aumonier_nom || "Aumônier du Groupe Obion";
-  const aumPinVal = document.getElementById("cfg_pin_aumonier")?.value.trim() || (db.settings.pins && db.settings.pins.aumonier) || "4444";
-
   db.settings = {
     ...db.settings,
-    cg_nom: document.getElementById("cfg_cg_nom").value.trim(),
-    cg_tel: document.getElementById("cfg_cg_tel").value.trim(),
-    aumonier_nom: aumNomVal,
-    paroisse: paroisseVal,
-    wave_url: document.getElementById("cfg_wave_url").value.trim(),
-    cot_j_total: Number(document.getElementById("cfg_cot_j_total").value || 0),
-    cot_j_ascci: Number(document.getElementById("cfg_cot_j_ascci").value || 0),
-    cot_j_groupe: Number(document.getElementById("cfg_cot_j_groupe").value || 0),
-    cot_mens_j: Number(document.getElementById("cfg_cot_mens_j").value ?? 1000),
-    cot_mens_chef: mensChefVal !== undefined ? Number(mensChefVal) : Number(db.settings.cot_mens_chef ?? 2000),
-    cachet_actif: document.getElementById("cfg_cachet_actif").value === "true",
+    cg_nom: document.getElementById("set_cg_nom").value.trim(),
+    cg_tel: document.getElementById("set_cg_tel").value.trim(),
+    aumonier_nom: document.getElementById("set_aumonier_nom")?.value.trim() || db.settings.aumonier_nom || "Aumônier du Groupe Obion",
+    paroisse: document.getElementById("set_paroisse").value.trim(),
+    wave_url: document.getElementById("set_wave_url").value.trim(),
+    logo_app: document.getElementById("set_logo_app").value.trim() || "logo-app.jpg",
+    logo_district: document.getElementById("set_logo_district").value.trim() || "logo-district.jpg",
+    logo_groupe: document.getElementById("set_logo_groupe").value.trim() || "logo.jpg",
+    cot_j_total: Number(document.getElementById("set_cot_j_total").value || 2500),
+    cot_j_ascci: Number(document.getElementById("set_cot_j_ascci").value || 2085),
+    cot_j_groupe: Number(document.getElementById("set_cot_j_groupe").value || 415),
+    cot_mens_j: Number(document.getElementById("set_cot_mens_j")?.value ?? 1000),
+    cot_mens_chef: Number(document.getElementById("set_cot_mens_chef")?.value ?? 2000),
     pins: {
-      cg: document.getElementById("cfg_pin_cg").value.trim() || "1111",
-      financier: document.getElementById("cfg_pin_fin").value.trim() || "2222",
-      cu: document.getElementById("cfg_pin_cu").value.trim() || "3333",
-      aumonier: aumPinVal
+      cg: document.getElementById("set_pin_cg").value.trim() || "1111",
+      financier: document.getElementById("set_pin_fin").value.trim() || "2222",
+      cu: document.getElementById("set_pin_cu").value.trim() || "3333",
+      aumonier: document.getElementById("set_pin_aumonier")?.value.trim() || "4444"
     }
   };
   await persistDb("Mise à jour paramètres", "Configuration du groupe");
   alert("Paramètres enregistrés !");
 }
 
-function exportBackupJson() {
-  if (isAumonier()) return;
+function exportJsonBackup() {
   const blob = new Blob([JSON.stringify(db, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  a.href = url;
-  a.download = `obion-erp-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`;
+  a.href = URL.createObjectURL(blob);
+  a.download = `sauvegarde_obion_${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
-  URL.revokeObjectURL(url);
 }
 
-async function importBackupJson(e) {
+async function importJsonBackup(event) {
   if (!isCG()) return;
-  const file = e.target.files && e.target.files[0];
+  const file = event.target.files[0];
   if (!file) return;
   try {
-    db = normalizeDb(JSON.parse(await file.text()));
-    await persistDb("Restauration sauvegarde JSON", file.name);
-    alert("Sauvegarde restaurée !");
+    const text = await file.text();
+    db = normalizeDb(JSON.parse(text));
+    await persistDb("Import sauvegarde JSON", file.name);
+    alert("Sauvegarde importée !");
   } catch (err) {
     alert("Fichier JSON invalide.");
   }
 }
 
-function exportEffectifsCsv() {
-  if (isAumonier()) return;
-  const list = getScopedScouts();
-  const headers = ["Nom", "Prenoms", "Branche", "Sexe", "Tenue", "Parent", "Telephone", "Matricule"];
-  const lines = [
-    headers.join(";"),
-    ...list.map((s) => [
-      s.nom, s.prenom, s.branche, s.sexe,
-      s.tenue_complete ? "Complete" : "Incomplete",
-      s.parent_nom || "", s.parent_tel || "", s.matricule || ""
-    ].map((v) => `"${String(v ?? "").replaceAll('"', '""')}"`).join(";"))
-  ];
-  const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `effectifs-obion-${new Date().toISOString().slice(0, 10)}.csv`;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
+/* MODALE */
 function openModal(title, htmlContent) {
   document.getElementById("modalTitle").textContent = title;
   document.getElementById("modalBody").innerHTML = htmlContent;
-  document.getElementById("genericModal").classList.add("open");
+  document.getElementById("modalBackdrop").style.display = "flex";
 }
 
 function closeModal() {
-  document.getElementById("genericModal").classList.remove("open");
+  document.getElementById("modalBackdrop").style.display = "none";
 }
 
 window.addEventListener("DOMContentLoaded", () => {
+  ensureAumonierLoginOption();
   startRealtimeSync();
   if (currentUser) showAppShell();
   else toggleLoginBranch();

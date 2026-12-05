@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="logo-app.jpg">
 <title>ERP Scout — Groupe OBION</title>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
@@ -448,7 +449,7 @@ tr:hover td { background: #f8fafc; }
       <span id="activeScopeBadge" class="badge badge-blue">Périmètre</span>
     </div>
     <div class="actions-row">
-      <button type="button" class="btn btn-sm btn-secondary" onclick="exportBackupJson()">💾 Sauvegarde JSON</button>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="exportJsonBackup()">💾 Sauvegarde JSON</button>
       <button type="button" class="btn btn-sm btn-secondary" onclick="exportEffectifsCsv()">📊 Export CSV Jeunes</button>
       <button type="button" class="btn btn-sm btn-danger" onclick="handleLogout()">Déconnexion</button>
     </div>
@@ -1058,7 +1059,7 @@ tr:hover td { background: #f8fafc; }
 
         <div class="form-group">
           <label for="cfg_import_json">Restaurer une sauvegarde JSON (optionnel)</label>
-          <input type="file" id="cfg_import_json" accept=".json,application/json" onchange="importBackupJson(event)">
+          <input type="file" id="cfg_import_json" accept=".json,application/json" onchange="importJsonBackup(event)">
         </div>
 
         <button type="submit" class="btn btn-success">💾 Enregistrer les paramètres</button>
@@ -1079,6 +1080,7 @@ tr:hover td { background: #f8fafc; }
 
 <div id="printZone"></div>
 
-<script src="app.js?v=20261129-launch1"></script>
+<script src="app.js?v=20261205-fix1"></script>
 </body>
 </html>
+```[cite: 5]

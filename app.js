@@ -6126,3 +6126,15 @@ function closeModal() {
   modal.classList.remove("open");
   modal.style.display = "none";
 }
+
+/* DÉMARRAGE DE LA SYNCHRONISATION FIRESTORE */
+// Le script est chargé à la fin du document HTML : les éléments de la page sont disponibles.
+// Sans cet appel, cloudReady reste à false et la connexion par PIN est toujours refusée.
+try {
+  startRealtimeSync();
+} catch (err) {
+  console.error("Impossible de démarrer la synchronisation Firestore :", err);
+  cloudReady = true;
+  cloudAvailable = false;
+  setSyncStatus("⚠️ Connexion cloud impossible", false);
+}
